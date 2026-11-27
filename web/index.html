@@ -44,7 +44,7 @@
           <p class="settings-note">Язык речи определяется автоматически. Чтобы изменить язык перевода, остановите сеанс.</p>
           <details class="original" id="original">
             <summary>Исходная речь</summary>
-            <p class="settings-note">Фразы на выбранном языке могут появиться только здесь.</p>
+            <p class="settings-note">Текст распознавания может содержать ошибки.</p>
             <div class="original-stream" id="source-stream" tabindex="0" aria-label="Исходная расшифровка"><p class="empty-source" id="source-empty">Здесь появится исходная расшифровка.</p></div>
           </details>
           <p class="settings-note privacy-note">Аудио передаётся в OpenAI. История не сохраняется.</p>
@@ -57,10 +57,6 @@
         <h1 id="translation-heading">Перевод</h1>
         <span id="target-display">Русский</span>
         <span class="sr-only" id="translation-label">Ожидает запуска</span>
-      </div>
-      <div class="source-hint" id="source-hint" role="status" hidden>
-        <span>В этом сеансе речь распознана, перевод ещё не появился.</span>
-        <button id="source-hint-action" type="button">Посмотреть исходную речь</button>
       </div>
       <div class="stream" id="translated-stream" tabindex="0" aria-label="Текст перевода"><p class="empty-message" id="translated-empty">Нажмите «Начать перевод» — текст появится здесь.</p></div>
       <button class="jump-latest" id="jump-latest" type="button" hidden>К последнему ↓</button>

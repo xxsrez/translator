@@ -166,27 +166,6 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   font-weight: 650;
 }
 .card-heading h1 { margin: 0; color: #647a6c; font-size: 12px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
-.source-hint {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin: 14px 19px 0;
-  color: #6b6955;
-  font-size: 12px;
-  line-height: 1.4;
-}
-.source-hint button {
-  min-height: 36px;
-  padding: 3px 0;
-  border: 0;
-  background: transparent;
-  color: #28694f;
-  font-weight: 700;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 .stream {
   flex: 1 1 auto;
   min-height: 0;
@@ -206,6 +185,7 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   white-space: pre-wrap;
 }
 .empty-message { margin: 0; max-width: 270px; color: #91a298; font-size: 21px; line-height: 1.45; letter-spacing: -.02em; }
+.pending-message { color: #809388; font-size: 16px; font-weight: 500; }
 .gap-note {
   margin: 0 0 16px;
   padding: 12px;

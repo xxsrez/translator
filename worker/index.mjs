@@ -1,6 +1,7 @@
 const LANGUAGES = new Set(["ru", "en", "pt", "es", "fr", "de", "it", "zh", "ja", "ko", "hi", "id", "vi"]);
-const OPENAI_URL = "https://api.openai.com/v1/realtime/translations/client_secrets";
+const OPENAI_SESSION_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const MAX_REQUEST_BYTES = 1024;
+const TRANSCRIPTION_PROMPT = "A multilingual conversation. Speakers may use Finnish, Portuguese, English, Russian or other languages. Transcribe the words in their original language.";
 
 function response(body, status, contentType) {
   return new Response(body, {
@@ -8,7 +9,7 @@ function response(body, status, contentType) {
     headers: {
       "content-type": contentType,
       "cache-control": "no-store",
-      "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://api.openai.com; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://api.openai.com wss://api.openai.com; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "permissions-policy": "microphone=(self), camera=(), geolocation=()",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
@@ -49,6 +50,10 @@ async function readLimited(request) {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
+function validSecret(data) {
+  return typeof data?.value === "string" && !!data.value && data.value.length <= 2048 && Number.isFinite(data.expires_at);
+}
+
 export function createWorker(assets, fetcher = globalThis.fetch) {
   return {
     async fetch(request, env) {
@@ -63,41 +68,39 @@ export function createWorker(assets, fetcher = globalThis.fetch) {
           return json({ error: "Ожидается запрос JSON." }, 415);
         }
         let input;
-        try {
-          input = JSON.parse(await readLimited(request));
-        } catch {
-          return json({ error: "Некорректный запрос." }, 400);
-        }
+        try { input = JSON.parse(await readLimited(request)); }
+        catch { return json({ error: "Некорректный запрос." }, 400); }
         if (!input || typeof input !== "object" || Array.isArray(input) || !LANGUAGES.has(input.language) || Object.keys(input).some(key => key !== "language")) {
           return json({ error: "Выберите поддерживаемый язык перевода." }, 400);
         }
         if (!env || typeof env.OPENAI_API_KEY !== "string" || !env.OPENAI_API_KEY) {
           return json({ error: "Сервис перевода ещё не настроен." }, 503);
         }
+        const configs = [
+          {
+            type: "transcription",
+            audio: { input: {
+              format: { type: "audio/pcm", rate: 24000 },
+              transcription: { model: "gpt-transcribe", prompt: TRANSCRIPTION_PROMPT },
+              turn_detection: { type: "server_vad", threshold: 0.35, prefix_padding_ms: 300, silence_duration_ms: 700 },
+            } },
+          },
+          { type: "realtime", model: "gpt-realtime-mini", output_modalities: ["text"] },
+        ];
         try {
-          const upstream = await fetcher(OPENAI_URL, {
+          const results = await Promise.all(configs.map(config => fetcher(OPENAI_SESSION_URL, {
             method: "POST",
             headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, "content-type": "application/json" },
-            body: JSON.stringify({
-              expires_after: { anchor: "created_at", seconds: 30 },
-              session: {
-                model: "gpt-realtime-translate",
-                audio: { input: { transcription: { model: "gpt-realtime-whisper" } }, output: { language: input.language } },
-              },
-            }),
+            body: JSON.stringify({ expires_after: { anchor: "created_at", seconds: 30 }, session: config }),
             signal: AbortSignal.timeout(15000),
-          });
-          if (!upstream.ok) {
-            const message = upstream.status === 429
-              ? "Лимит OpenAI исчерпан или сервис временно занят. Попробуйте позже."
-              : "Не удалось начать сеанс OpenAI. Проверьте доступ к API и настройки проекта.";
-            return json({ error: message }, upstream.status === 429 ? 429 : 502);
+          })));
+          if (results.some(result => !result.ok)) {
+            const limited = results.some(result => result.status === 429);
+            return json({ error: limited ? "Лимит OpenAI исчерпан или сервис временно занят. Попробуйте позже." : "Не удалось начать сеанс OpenAI. Проверьте доступ к API и настройки проекта." }, limited ? 429 : 502);
           }
-          const data = await upstream.json();
-          if (typeof data.value !== "string" || !data.value || data.value.length > 2048 || !Number.isFinite(data.expires_at)) {
-            return json({ error: "Сервис вернул некорректный ответ." }, 502);
-          }
-          return json({ value: data.value, expires_at: data.expires_at });
+          const [audio, text] = await Promise.all(results.map(result => result.json()));
+          if (!validSecret(audio) || !validSecret(text)) return json({ error: "Сервис вернул некорректный ответ." }, 502);
+          return json({ value: audio.value, expires_at: audio.expires_at, translation_value: text.value, translation_expires_at: text.expires_at });
         } catch {
           return json({ error: "Не удалось связаться с OpenAI. Проверьте соединение и попробуйте снова." }, 502);
         }

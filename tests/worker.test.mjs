@@ -16,12 +16,13 @@ test("protected routes require identity and serve restrictive headers", async ()
   const page = await worker.fetch(request("/", { headers: identity }), {});
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+  assert.match(page.headers.get("content-security-policy"), /wss:\/\/api\.openai\.com/);
   assert.equal(page.headers.get("x-frame-options"), "DENY");
   assert.equal(page.headers.get("cache-control"), "no-store");
   assert.equal((await worker.fetch(request("/not-found", { headers: identity }), {})).status, 404);
 });
 
-test("session issuance validates origin, method, body and supported languages before calling OpenAI", async () => {
+test("session issuance validates origin, method, body and language before calling OpenAI", async () => {
   let calls = 0;
   const worker = createWorker(assets, async () => { calls++; return new Response("{}"); });
   const env = { OPENAI_API_KEY: "server-secret-for-test" };
@@ -35,27 +36,34 @@ test("session issuance validates origin, method, body and supported languages be
   assert.equal(calls, 0);
 });
 
-test("successful issuance exposes only an ephemeral secret and fixes the upstream configuration", async () => {
-  let upstream;
+test("session issues two short-lived keys and no conversation text passes through Worker", async () => {
+  const upstream = [];
   const worker = createWorker(assets, async (url, options) => {
-    upstream = { url, options };
-    return Response.json({ value: "ephemeral-test", expires_at: 123456, session: { extra: "not returned" } });
+    upstream.push({ url, options });
+    const body = JSON.parse(options.body);
+    return Response.json({ value: body.session.type === "transcription" ? "audio-ephemeral" : "text-ephemeral", expires_at: 123456 });
   });
   const result = await worker.fetch(session({ language: "pt" }), { OPENAI_API_KEY: "server-secret-for-test" });
   assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), { value: "ephemeral-test", expires_at: 123456 });
-  assert.equal(upstream.url, "https://api.openai.com/v1/realtime/translations/client_secrets");
-  const body = JSON.parse(upstream.options.body);
-  assert.equal(body.expires_after.seconds, 30);
-  assert.equal(body.session.model, "gpt-realtime-translate");
-  assert.equal(body.session.audio.input.transcription.model, "gpt-realtime-whisper");
-  assert.equal(body.session.audio.output.language, "pt");
+  assert.deepEqual(await result.json(), { value: "audio-ephemeral", expires_at: 123456, translation_value: "text-ephemeral", translation_expires_at: 123456 });
+  assert.equal(upstream.length, 2);
+  assert.ok(upstream.every(call => call.url === "https://api.openai.com/v1/realtime/client_secrets"));
+  const configs = upstream.map(call => JSON.parse(call.options.body));
+  assert.ok(configs.every(body => body.expires_after.seconds === 30));
+  assert.equal(configs[0].session.type, "transcription");
+  assert.equal(configs[0].session.audio.input.transcription.model, "gpt-transcribe");
+  assert.equal(configs[0].session.audio.input.turn_detection.type, "server_vad");
+  assert.equal(configs[1].session.model, "gpt-realtime-mini");
+  assert.equal((await worker.fetch(request("/api/translate", { method: "POST", headers: identity }), {})).status, 405);
 });
 
-test("upstream errors do not disclose response bodies or credentials", async () => {
-  const worker = createWorker(assets, async () => new Response("secret upstream details", { status: 401 }));
+test("failure of either upstream key does not disclose response bodies or credentials", async () => {
+  let calls = 0;
+  const worker = createWorker(assets, async () => {
+    calls++;
+    return calls === 1 ? Response.json({ value: "ephemeral-test", expires_at: 123 }) : new Response("secret upstream details", { status: 401 });
+  });
   const result = await worker.fetch(session({ language: "ru" }), { OPENAI_API_KEY: "server-secret-for-test" });
-  const body = await result.text();
   assert.equal(result.status, 502);
-  assert.doesNotMatch(body, /secret upstream details|server-secret-for-test/);
+  assert.doesNotMatch(await result.text(), /secret upstream details|server-secret-for-test|ephemeral-test/);
 });

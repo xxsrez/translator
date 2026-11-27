@@ -8,67 +8,228 @@ class Events {
   emit(name, value = {}) { for (const fn of this.listeners[name] || []) fn(value); }
 }
 class Track extends Events {
-  constructor() { super(); this.stopped = false; }
-  stop() { this.stopped = true; this.emit("ended"); }
+  constructor() { super(); this.stopped = false; this.readyState = "live"; }
+  stop() { this.stopped = true; this.readyState = "ended"; this.emit("ended"); }
 }
-class Channel extends Events {
-  constructor() { super(); this.readyState = "connecting"; this.sent = []; }
-  open() { this.readyState = "open"; this.emit("open"); }
-  send(value) { this.sent.push(value); }
-  close() { this.readyState = "closed"; this.emit("close"); }
+class AudioNode extends Events {
+  constructor() { super(); }
+  connect() { return this; }
+  disconnect() { this.disconnected = true; }
 }
-class Peer extends Events {
-  constructor() { super(); this.connectionState = "new"; this.channel = new Channel(); Peer.latest = this; }
-  addTrack(track) { this.track = track; }
-  createDataChannel() { return this.channel; }
-  async createOffer() { return { type: "offer", sdp: "test-offer" }; }
-  async setLocalDescription(value) { this.localDescription = value; }
-  async setRemoteDescription(value) { this.remoteDescription = value; }
-  close() { this.connectionState = "closed"; this.emit("connectionstatechange"); }
+class AudioContext extends Events {
+  constructor() {
+    super();
+    this.state = "running";
+    this.audioWorklet = { addModule: async path => { this.modulePath = path; } };
+    this.destination = {};
+    AudioContext.latest = this;
+  }
+  async resume() {}
+  createMediaStreamSource() { return new AudioNode(); }
+  createGain() { const node = new AudioNode(); node.gain = { value: 1 }; return node; }
+  async close() { this.state = "closed"; }
+}
+class Capture extends AudioNode {
+  constructor() {
+    super();
+    this.port = { onmessage: null, sent: [], postMessage(message) { this.sent.push(message); } };
+    Capture.latest = this;
+  }
+  audio(bytes) { this.port.onmessage({ data: { type: "audio", buffer: Uint8Array.from(bytes).buffer } }); }
+  flushed() { this.port.onmessage({ data: { type: "flushed" } }); }
+}
+class Socket extends Events {
+  constructor(url, protocols) {
+    super(); this.url = url; this.protocols = protocols; this.readyState = 0; this.bufferedAmount = 0; this.sent = []; Socket.latest = this;
+  }
+  open() { this.readyState = 1; this.emit("open"); }
+  send(value) { this.sent.push(JSON.parse(value)); }
+  close() { this.readyState = 3; this.emit("close"); }
+  event(value) { this.emit("message", { data: JSON.stringify(value) }); }
+}
+class TextTranslator {
+  async connect() {}
+  close() { this.closed = true; }
 }
 function fixture(overrides = {}) {
   const track = new Track();
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
-  const states = [], texts = [], notices = [], requests = [], timers = new Map();
+  const states = [], segments = [], notices = [], requests = [], timers = new Map();
   let timerId = 0;
-  const clock = { setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms }); return id; }, clearTimeout(id) { timers.delete(id); } };
+  const clock = {
+    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  };
   const fetcher = async (url, options) => {
     requests.push({ url, options });
-    return url === "/api/session" ? Response.json({ value: "temporary-key", expires_at: 123 }) : new Response("test-answer");
+    return Response.json({ value: "temporary-key", expires_at: 123, translation_value: "text-key", translation_expires_at: 123 });
   };
-  const session = new TranslationSession({ mediaDevices: { getUserMedia: async () => stream }, PeerConnection: Peer, fetcher, clock,
-    onState: (state, reason, detail) => states.push({ state, reason, detail }), onText: (kind, delta) => texts.push({ kind, delta }), onNotice: value => notices.push(value), ...overrides });
-  return { session, track, stream, states, texts, notices, requests, timers };
+  const session = new TranslationSession({
+    mediaDevices: { getUserMedia: async () => stream }, AudioContextClass: AudioContext, AudioWorkletNodeClass: Capture,
+    WebSocketClass: Socket, TextTranslatorClass: TextTranslator, fetcher, clock, onState: (state, reason, detail) => states.push({ state, reason, detail }),
+    onSegment: event => segments.push(event), onNotice: value => notices.push(value), ...overrides,
+  });
+  return { session, track, stream, states, segments, notices, requests, timers };
+}
+function runTimer(fixture, ms) {
+  const entry = [...fixture.timers.entries()].find(([, timer]) => timer.ms === ms);
+  assert.ok(entry, `missing timer ${ms}`);
+  fixture.timers.delete(entry[0]);
+  entry[1].fn();
+}
+async function activate(fixture) {
+  await fixture.session.start("ru");
+  Socket.latest.open();
+  Socket.latest.event({ type: "session.updated" });
 }
 
-test("live session uses one microphone and separate append-only transcript streams", async () => {
+test("ordered speech slots survive out-of-order transcription and finish after draining", async () => {
   const f = fixture();
   await f.session.start("ru");
   assert.equal(f.session.state, "connecting");
-  assert.deepEqual(JSON.parse(f.requests[0].options.body), { language: "ru" });
-  assert.equal(f.requests[1].url, "https://api.openai.com/v1/realtime/translations/calls");
-  assert.equal(f.requests[1].options.body, "test-offer");
-  Peer.latest.channel.open();
+  assert.equal(AudioContext.latest.modulePath, "/capture-processor.js");
+  assert.equal(Socket.latest.url, "wss://api.openai.com/v1/realtime?intent=transcription");
+  Socket.latest.open();
+  assert.equal(Socket.latest.sent[0].session.audio.input.transcription.model, "gpt-transcribe");
   assert.equal(f.session.state, "connecting");
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.created", event_id: "created" }) });
+  Socket.latest.event({ type: "session.updated", event_id: "ready" });
   assert.equal(f.session.state, "active");
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ event_id: "a", type: "session.input_transcript.delta", delta: "Hello" }) });
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ event_id: "b", type: "session.output_transcript.delta", delta: "Привет" }) });
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ event_id: "b", type: "session.output_transcript.delta", delta: "Привет" }) });
-  assert.deepEqual(f.texts, [{ kind: "source", delta: "Hello" }, { kind: "translation", delta: "Привет" }]);
+  Capture.latest.audio([1, 2, 3, 4]);
+  assert.equal(Socket.latest.sent.at(-1).type, "input_audio_buffer.append");
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "b", previous_item_id: "a" });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "Привет.", languages: [{ code: "ru" }] });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Hello.", languages: [{ code: "en" }] });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Hello again." });
+  assert.deepEqual(f.segments, [
+    { type: "start", id: "a" }, { type: "start", id: "b" },
+    { type: "complete", id: "b", transcript: "Привет.", languages: ["ru"] },
+    { type: "complete", id: "a", transcript: "Hello.", languages: ["en"] },
+  ]);
   f.session.stop();
   assert.equal(f.session.state, "finishing");
   assert.equal(f.track.stopped, true);
-  assert.deepEqual(JSON.parse(Peer.latest.channel.sent[0]), { type: "session.close" });
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ event_id: "late", type: "session.output_transcript.delta", delta: " ещё" }) });
-  assert.equal(f.texts.at(-1).delta, " ещё");
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.closed", event_id: "closed" }) });
+  assert.deepEqual(Capture.latest.port.sent, [{ type: "flush" }]);
+  Capture.latest.audio([5, 6]);
+  Capture.latest.flushed();
+  assert.equal(Socket.latest.sent.filter(item => item.type === "input_audio_buffer.append").length, 9);
+  runTimer(f, 3000);
   assert.equal(f.session.state, "stopped");
   assert.equal(f.states.at(-1).detail.tailIncomplete, false);
   assert.equal(f.states.at(-1).detail.tailRisk, true);
-  assert.equal(Peer.latest.channel.readyState, "closed");
-  assert.equal(Peer.latest.connectionState, "closed");
+  assert.equal(Socket.latest.readyState, 3);
+  assert.equal(AudioContext.latest.state, "closed");
   assert.equal(f.timers.size, 0);
+});
+
+test("transcription results received before their commit are reconciled by item ID", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Да.", languages: [{ code: "ru" }] });
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
+  assert.deepEqual(f.segments, [{ type: "start", id: "a" }, { type: "complete", id: "a", transcript: "Да.", languages: ["ru"] }]);
+  f.session.stop("hidden");
+});
+
+test("empty or malformed committed speech is reported as a failed segment", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "" });
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "b", previous_item_id: "a" });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "b" });
+  assert.deepEqual(f.segments, [{ type: "start", id: "a" }, { type: "failed", id: "a" }, { type: "start", id: "b" }, { type: "failed", id: "b" }]);
+  f.session.stop("hidden");
+});
+
+test("unconfirmed input ordering stops capture rather than rearranging speech", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "b", previous_item_id: "unknown" });
+  assert.equal(f.session.state, "error");
+  assert.equal(f.states.at(-1).reason, "order");
+  assert.equal(f.track.stopped, true);
+  assert.deepEqual(f.segments.at(-1), { type: "failed", id: "a" });
+});
+
+test("backgrounding marks pending transcription incomplete before closing", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "pending", previous_item_id: null });
+  f.session.stop("hidden");
+  assert.deepEqual(f.segments, [{ type: "start", id: "pending" }, { type: "failed", id: "pending" }]);
+  assert.equal(f.session.pending.size, 0);
+  assert.equal(f.session.state, "stopped");
+});
+
+test("a long speech turn is committed, and an interruption is reported", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.speech_started" });
+  runTimer(f, 8000);
+  assert.equal(Socket.latest.sent.at(-1).type, "input_audio_buffer.commit");
+  f.track.emit("mute");
+  f.track.emit("unmute");
+  assert.deepEqual(f.notices, ["microphone_muted"]);
+  assert.equal(f.session.state, "finishing");
+  assert.ok(![...f.timers.values()].some(timer => timer.ms === 8000));
+  assert.equal(f.track.stopped, true);
+  f.session.stop("hidden");
+  assert.equal(f.states.at(-1).detail.tailIncomplete, true);
+});
+
+test("a system-suspended audio context stops the session and reports the interruption", async () => {
+  const f = fixture();
+  await activate(f);
+  AudioContext.latest.state = "interrupted";
+  AudioContext.latest.emit("statechange");
+  assert.equal(f.session.state, "error");
+  assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.track.stopped, true);
+});
+
+test("a failed audio processor stops capture and reports missing audio", async () => {
+  const f = fixture();
+  await activate(f);
+  Capture.latest.emit("processorerror");
+  assert.equal(f.session.state, "error");
+  assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.track.stopped, true);
+});
+
+test("audio interruption during connection prevents a false active state", async () => {
+  const f = fixture();
+  await f.session.start("ru");
+  Socket.latest.open();
+  AudioContext.latest.state = "interrupted";
+  AudioContext.latest.emit("statechange");
+  Socket.latest.event({ type: "session.updated" });
+  assert.equal(f.session.state, "error");
+  assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.track.stopped, true);
+});
+
+test("microphone muted during connection cannot enter active state", async () => {
+  const f = fixture();
+  await f.session.start("ru");
+  Socket.latest.open();
+  f.track.muted = true;
+  f.track.emit("mute");
+  Socket.latest.event({ type: "session.updated" });
+  assert.equal(f.session.state, "error");
+  assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.track.stopped, true);
+});
+
+test("a track that has already ended cannot enter active state", async () => {
+  const f = fixture();
+  await f.session.start("ru");
+  Socket.latest.open();
+  f.track.readyState = "ended";
+  Socket.latest.event({ type: "session.updated" });
+  assert.equal(f.session.state, "error");
+  assert.equal(f.states.at(-1).reason, "microphone_ended");
 });
 
 test("denied microphone never requests an API session", async () => {
@@ -78,9 +239,10 @@ test("denied microphone never requests an API session", async () => {
   assert.equal(f.session.state, "error");
   assert.equal(f.states.at(-1).reason, "permission");
   assert.equal(f.requests.length, 0);
+  assert.equal(AudioContext.latest.state, "closed");
 });
 
-test("stop during permission request releases a late microphone and never connects", async () => {
+test("stop while permission is pending releases a late microphone", async () => {
   let resolveMedia;
   const f = fixture({ mediaDevices: { getUserMedia: () => new Promise(resolve => { resolveMedia = resolve; }) } });
   const started = f.session.start("ru");
@@ -92,50 +254,37 @@ test("stop during permission request releases a late microphone and never connec
   assert.equal(f.requests.length, 0);
 });
 
-test("connection failure and timeout release the microphone", async () => {
+test("missing server readiness times out and releases capture", async () => {
   const f = fixture();
   await f.session.start("ru");
-  const timeout = [...f.timers.values()].find(item => item.ms === 30000);
-  timeout.fn();
+  Socket.latest.open();
+  runTimer(f, 30000);
   assert.equal(f.session.state, "error");
-  assert.equal(f.states.at(-1).reason, "timeout");
   assert.equal(f.track.stopped, true);
+  assert.equal(f.states.at(-1).reason, "timeout");
 });
 
-test("session duration limit stops capture and connection", async () => {
+test("drain timeout marks unfinished transcript and the tail", async () => {
   const f = fixture();
-  await f.session.start("en");
-  Peer.latest.channel.open();
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.created" }) });
-  const limit = [...f.timers.values()].find(item => item.ms === 20 * 60 * 1000);
-  assert.ok(limit);
-  limit.fn();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
+  f.session.stop();
+  Capture.latest.flushed();
+  runTimer(f, 3000);
+  assert.equal(f.session.state, "finishing");
+  runTimer(f, 15000);
+  assert.equal(f.session.state, "stopped");
+  assert.deepEqual(f.segments.at(-1), { type: "failed", id: "a" });
+  assert.equal(f.states.at(-1).detail.tailIncomplete, true);
+});
+
+test("local duration limit stops the microphone", async () => {
+  const f = fixture();
+  await activate(f);
+  runTimer(f, 20 * 60 * 1000);
   assert.equal(f.session.state, "finishing");
   assert.equal(f.track.stopped, true);
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.closed" }) });
-  assert.equal(f.session.state, "stopped");
+  Capture.latest.flushed();
+  runTimer(f, 3000);
   assert.equal(f.states.at(-1).reason, "limit");
-  assert.equal(f.track.stopped, true);
-});
-
-test("missing server readiness keeps connection timeout active", async () => {
-  const f = fixture();
-  await f.session.start("ru");
-  Peer.latest.channel.open();
-  assert.equal(f.session.state, "connecting");
-  [...f.timers.values()].find(item => item.ms === 30000).fn();
-  assert.equal(f.session.state, "error");
-  assert.equal(f.track.stopped, true);
-});
-
-test("flush timeout reports a potentially incomplete tail", async () => {
-  const f = fixture();
-  await f.session.start("ru");
-  Peer.latest.channel.open();
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.created" }) });
-  f.session.stop();
-  assert.equal(f.track.stopped, true);
-  [...f.timers.values()].find(item => item.ms === 3000).fn();
-  assert.equal(f.session.state, "stopped");
-  assert.equal(f.states.at(-1).detail.tailIncomplete, true);
 });
