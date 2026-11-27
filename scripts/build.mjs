@@ -13,10 +13,19 @@ for (const [route, [path, type]] of Object.entries(files)) {
   assets[route] = { type, body: await readFile(path, "utf8") };
 }
 const worker = await readFile("worker/index.mjs", "utf8");
-const manifest = JSON.parse(await readFile(".openai/hosting.json", "utf8"));
+const configuredManifest = process.env.TRANSLATOR_SITES_MANIFEST;
+const candidates = configuredManifest ? [configuredManifest] : [".openai/hosting.json", ".local/sites-source/.openai/hosting.json"];
+let manifestPath;
+let manifestText;
+for (const candidate of candidates) {
+  try { manifestText = await readFile(candidate, "utf8"); manifestPath = candidate; break; }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+if (!manifestPath) throw new Error("A local Sites manifest is required; see README.md");
+const manifest = JSON.parse(manifestText);
 if (!manifest.project_id || manifest.static) throw new Error("A Worker Site project_id is required");
 await mkdir("dist/server", { recursive: true });
 await mkdir("dist/.openai", { recursive: true });
 await writeFile("dist/server/index.js", `${worker}\nexport default createWorker(${JSON.stringify(assets)});\n`);
-await copyFile(".openai/hosting.json", "dist/.openai/hosting.json");
+await copyFile(manifestPath, "dist/.openai/hosting.json");
 console.log("Built the Translator Worker");

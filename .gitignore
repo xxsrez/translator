@@ -6,6 +6,7 @@
 # Local data and credentials
 .local/
 /outputs/
+/.openai/hosting.json
 .env
 .env.*
 !.env.example

@@ -10,4 +10,4 @@
 
 Документы проекта: [docs/README.md](docs/README.md).
 
-Для разработки нужен Node.js 22 или новее. `npm test` запускает локальные проверки, `npm run build` собирает Worker для Sites.
+Для разработки нужен Node.js 22 или новее. `npm test` запускает локальные проверки, `npm run build` собирает Worker для Sites. Для сборки нужен локальный манифест Sites: `.openai/hosting.json`, `.local/sites-source/.openai/hosting.json` или файл, заданный через `TRANSLATOR_SITES_MANIFEST`. Манифест с настройками личного развёртывания не включается в GitHub.
