@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createWorker } from "../worker/index.mjs";
 
-const assets = { "/": { body: "<h1>Slack Translator</h1>", type: "text/html; charset=utf-8" } };
+const assets = { "/": { body: "<h1>Translator</h1>", type: "text/html; charset=utf-8" } };
 const origin = "https://example.chatgpt.site";
 const identity = { "oai-authenticated-user-id": "owner" };
 function request(path, options = {}) { return new Request(origin + path, options); }

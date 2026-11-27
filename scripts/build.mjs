@@ -17,4 +17,4 @@ await mkdir("dist/server", { recursive: true });
 await mkdir("dist/.openai", { recursive: true });
 await writeFile("dist/server/index.js", `${worker}\nexport default createWorker(${JSON.stringify(assets)});\n`);
 await copyFile(".openai/hosting.json", "dist/.openai/hosting.json");
-console.log("Built the Slack Translator Worker");
+console.log("Built the Translator Worker");

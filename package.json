@@ -1,5 +1,5 @@
 {
-  "name": "slack-translator",
+  "name": "translator",
   "private": true,
   "type": "module",
   "scripts": {
