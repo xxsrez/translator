@@ -1,0 +1,20 @@
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+
+const files = {
+  "/": ["web/index.html", "text/html; charset=utf-8"],
+  "/app.css": ["web/app.css", "text/css; charset=utf-8"],
+  "/app.js": ["web/app.js", "text/javascript; charset=utf-8"],
+  "/session.js": ["web/session.js", "text/javascript; charset=utf-8"],
+};
+const assets = {};
+for (const [route, [path, type]] of Object.entries(files)) {
+  assets[route] = { type, body: await readFile(path, "utf8") };
+}
+const worker = await readFile("worker/index.mjs", "utf8");
+const manifest = JSON.parse(await readFile(".openai/hosting.json", "utf8"));
+if (!manifest.project_id || manifest.static) throw new Error("A Worker Site project_id is required");
+await mkdir("dist/server", { recursive: true });
+await mkdir("dist/.openai", { recursive: true });
+await writeFile("dist/server/index.js", `${worker}\nexport default createWorker(${JSON.stringify(assets)});\n`);
+await copyFile(".openai/hosting.json", "dist/.openai/hosting.json");
+console.log("Built the Slack Translator Worker");

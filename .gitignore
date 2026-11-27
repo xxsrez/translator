@@ -5,6 +5,7 @@
 
 # Local data and credentials
 .local/
+/outputs/
 .env
 .env.*
 !.env.example

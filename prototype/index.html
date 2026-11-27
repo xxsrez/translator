@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <title>Slack Translator — прототип интерфейса</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #172b2a;
+      background: #e5ece7;
+      font-synthesis: none;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; min-width: 0; }
+    button, select, summary { font: inherit; }
+    button { cursor: pointer; }
+    button:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid #267867; outline-offset: 4px; }
+    button:disabled { cursor: not-allowed; opacity: .55; }
+    [hidden] { display: none !important; }
+
+    .workspace {
+      min-height: 100vh;
+      padding: 32px 20px 48px;
+      background: radial-gradient(ellipse at 50% 0%, #f2f3e9 0%, #e3ece6 58%, #dbe7e2 100%);
+    }
+    .prototype {
+      width: min(100%, 440px);
+      margin: 0 auto;
+    }
+    .demo-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 0 4px 13px;
+      color: #405c55;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .demo-banner strong {
+      flex: none;
+      padding: 3px 7px;
+      border: 1px solid #a8bdb2;
+      border-radius: 5px;
+      font-size: 10px;
+      letter-spacing: .08em;
+    }
+    .demo-banner span { padding-top: 2px; }
+
+    .app {
+      overflow: hidden;
+      padding: 25px 24px 24px;
+      border: 1px solid rgba(255, 255, 255, .9);
+      border-radius: 30px;
+      background: #f9f8f3;
+      box-shadow: 0 22px 65px rgba(27, 61, 50, .12), 0 4px 16px rgba(27, 61, 50, .05);
+    }
+    .app-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 720; font-size: 17px; letter-spacing: -.04em; }
+    .brand-mark {
+      display: grid;
+      width: 32px;
+      height: 32px;
+      place-items: center;
+      border-radius: 10px;
+      background: #214f43;
+      color: #e6f3eb;
+    }
+    .header-caption { color: #5d7166; font-size: 11px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
+
+    .intro { margin: 33px 0 23px; }
+    .eyebrow { margin: 0 0 9px; color: #4c6e62; font-size: 11px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: clamp(30px, 8vw, 37px); font-weight: 670; line-height: 1.1; letter-spacing: -.055em; }
+    .intro p:last-child { margin: 10px 0 0; color: #63756e; font-size: 14px; line-height: 1.5; }
+
+    .language-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 36px minmax(0, 1fr);
+      align-items: center;
+      gap: 10px;
+      padding: 16px 17px;
+      border: 1px solid #e7ebe4;
+      border-radius: 16px;
+      background: #f1f4ed;
+    }
+    .language-label { display: block; margin-bottom: 5px; color: #536f62; font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+    .language-name { display: block; font-size: 14px; font-weight: 680; overflow-wrap: anywhere; }
+    .language-arrow { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 50%; background: #fff; color: #477366; }
+    .target-select { position: relative; }
+    .target-select select { width: 100%; min-height: 44px; padding: 8px 26px 8px 0; border: 0; border-radius: 5px; appearance: none; background: transparent; color: #172b2a; font-size: 16px; font-weight: 680; cursor: pointer; }
+    .target-select select:disabled { cursor: not-allowed; }
+    .target-select svg { position: absolute; top: 50%; right: 2px; pointer-events: none; transform: translateY(-50%); color: #477366; }
+    .language-note { margin: 9px 2px 0; color: #5b7065; font-size: 12px; line-height: 1.45; }
+
+    .translation-card {
+      margin-top: 14px;
+      overflow: hidden;
+      border: 1px solid #e7ebe5;
+      border-radius: 18px;
+      background: #fff;
+      box-shadow: 0 5px 16px rgba(37, 62, 49, .035);
+    }
+    .card-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 19px 0; }
+    .section-label { color: #5e7166; font-size: 11px; font-weight: 750; letter-spacing: .11em; text-transform: uppercase; }
+    .sample-label { color: #536f62; font-size: 12px; line-height: 1.35; text-align: right; }
+    .stream {
+      max-height: 280px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 15px 19px 7px;
+      scroll-behavior: smooth;
+    }
+    .message { margin: 0; padding: 0 0 15px; color: #203632; font-size: 22px; font-weight: 530; line-height: 1.42; letter-spacing: -.03em; overflow-wrap: anywhere; }
+    .message + .message { padding-top: 15px; border-top: 1px solid #edf0eb; }
+    .message.is-preview { color: #536b62; }
+    .gap-note { display: flex; gap: 9px; margin: 0 0 16px; padding: 12px; border: 1px dashed #d4b878; border-radius: 12px; background: #fff9e9; color: #735824; font-size: 13px; line-height: 1.45; }
+    .gap-note span:first-child { flex: none; font-weight: 800; }
+    .empty-message { margin: 1px 0 16px; color: #62776c; font-size: 14px; line-height: 1.5; }
+
+    .original { margin: 0 19px; border-top: 1px solid #edf0eb; }
+    .original summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 52px;
+      gap: 12px;
+      color: #49685e;
+      font-size: 14px;
+      font-weight: 680;
+      list-style: none;
+      cursor: pointer;
+    }
+    .original summary::-webkit-details-marker { display: none; }
+    .original summary::after { content: "+"; color: #628274; font-size: 22px; font-weight: 400; }
+    .original[open] summary::after { content: "−"; }
+    .original .close-original, .original[open] .open-original { display: none; }
+    .original[open] .close-original { display: inline; }
+    .original-copy { max-height: 160px; overflow-y: auto; padding: 0 0 16px; color: #62776c; font-size: 15px; line-height: 1.5; }
+    .original-copy p { margin: 0 0 8px; }
+    .original-copy p:last-child { margin-bottom: 0; }
+    .original-note { margin: 0 0 9px; color: #62776c; font-size: 12px; line-height: 1.45; }
+
+    .notice { margin: 0 19px 17px; padding: 14px; border-radius: 12px; font-size: 13px; line-height: 1.5; }
+    .notice strong { display: block; margin-bottom: 3px; font-size: 14px; }
+    .notice.permission { background: #fff1ef; color: #863c35; }
+    .notice.offline { background: #fff7e6; color: #71551f; }
+    .notice button { display: inline-flex; align-items: center; min-height: 44px; margin: 6px 0 -7px; padding: 0; border: 0; background: transparent; color: inherit; font-weight: 750; text-decoration: underline; text-underline-offset: 3px; }
+
+    .session { display: flex; align-items: center; gap: 12px; margin: 23px 0 17px; }
+    .status-icon { display: grid; flex: none; width: 40px; height: 40px; place-items: center; border-radius: 13px; background: #e9eee6; color: #6b8175; }
+    .status-copy { min-width: 0; }
+    .status-title { margin: 0; font-size: 14px; font-weight: 720; line-height: 1.35; }
+    .status-description { margin: 3px 0 0; color: #5b7065; font-size: 13px; line-height: 1.4; }
+    .app[data-state="playing"] .status-icon { background: #dceee3; color: #287459; }
+    .app[data-state="offline"] .status-icon { background: #f8ead0; color: #936f27; }
+    .app[data-state="permission"] .status-icon { background: #f9e5e1; color: #a44f47; }
+    .primary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 56px;
+      padding: 13px 18px;
+      border: 0;
+      border-radius: 15px;
+      background: #214f43;
+      color: #fff;
+      font-size: 15px;
+      font-weight: 720;
+      letter-spacing: -.01em;
+    }
+    .primary:hover:not(:disabled) { background: #183f35; }
+    .primary:active:not(:disabled) { transform: translateY(1px); }
+    .primary svg, .status-icon svg, .brand-mark svg, .language-arrow svg { flex: none; }
+    .action-hint { margin: 11px 0 0; color: #5d7066; font-size: 12px; line-height: 1.45; text-align: center; }
+
+    .scenario-box { margin: 17px 2px 0; color: #415b52; }
+    .scenario-box > summary { display: flex; align-items: center; justify-content: space-between; min-height: 48px; gap: 12px; padding: 0 4px; font-size: 13px; font-weight: 720; list-style: none; cursor: pointer; }
+    .scenario-box > summary::-webkit-details-marker { display: none; }
+    .scenario-box > summary::after { content: "+"; font-size: 21px; font-weight: 400; }
+    .scenario-box[open] > summary::after { content: "−"; }
+    .scenario-description { margin: 0 4px 11px; color: #4e6b5e; font-size: 12px; line-height: 1.5; }
+    .scenario-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .scenario-actions button {
+      min-height: 48px;
+      padding: 10px 12px;
+      border: 1px solid #bacdc1;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, .5);
+      color: #34584b;
+      font-size: 12px;
+      font-weight: 680;
+      text-align: left;
+    }
+    .scenario-actions button:hover:not(:disabled) { background: #f7fbf7; }
+    .scenario-actions button:first-child { grid-column: 1 / -1; }
+    .fallback { margin: 12px 4px 0; color: #6b6654; font-size: 12px; line-height: 1.45; }
+
+    @media (max-width: 560px) {
+      :root { background: #f9f8f3; }
+      .workspace { min-height: 100vh; padding: max(16px, env(safe-area-inset-top)) 0 max(22px, env(safe-area-inset-bottom)); background: #f9f8f3; }
+      .prototype { width: 100%; }
+      .demo-banner { margin: 0 21px; padding: 0 0 12px; }
+      .app { overflow: visible; padding: 20px 21px 24px; border: 0; border-top: 1px solid #e9ede4; border-radius: 0; box-shadow: none; }
+      .intro { margin-top: 28px; }
+      .action-area { position: sticky; z-index: 2; bottom: 0; margin: 0 -21px -24px; padding: 1px 21px max(18px, env(safe-area-inset-bottom)); background: #f9f8f3; }
+      .session { margin-top: 18px; }
+      .scenario-box { margin: 0 21px; padding-top: 4px; border-top: 1px solid #e9ede4; }
+    }
+    @media (max-width: 420px) {
+      .language-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+      .language-arrow { display: none; }
+    }
+    @media (max-width: 350px) {
+      .app { padding-right: 16px; padding-left: 16px; }
+      .action-area { margin-right: -16px; margin-left: -16px; padding-right: 16px; padding-left: 16px; }
+      .demo-banner, .scenario-box { margin-right: 16px; margin-left: 16px; }
+      .header-caption { font-size: 10px; }
+      .language-row { grid-template-columns: minmax(0, 1fr); gap: 9px; padding-right: 12px; padding-left: 12px; }
+      .message { font-size: 20px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="workspace">
+    <div class="prototype">
+      <div class="demo-banner" role="note"><strong>ПРОТОТИП</strong><span>Примеры заранее подготовлены. Микрофон и перевод не работают.</span></div>
+
+      <main class="app" id="app" data-state="ready">
+        <header class="app-header">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M5 6.5h9.5a4 4 0 0 1 4 4v1a4 4 0 0 1-4 4H10l-3.5 3v-3.3A4 4 0 0 1 3.5 11.5v-1a4 4 0 0 1 1.5-4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 10.7h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+            <span>Slack Translator</span>
+          </div>
+          <span class="header-caption">Личный переводчик</span>
+        </header>
+
+        <section class="intro" aria-labelledby="page-title">
+          <p class="eyebrow">Для живого разговора</p>
+          <h1 id="page-title">Понимайте<br>собеседника.</h1>
+          <p>Разные языки в разговоре — один язык перевода.</p>
+        </section>
+
+        <div class="language-row">
+          <div><span class="language-label">Язык речи</span><span class="language-name">Автоматически</span></div>
+          <span class="language-arrow" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M4 12h15m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <div>
+            <label class="language-label" for="target-language">Перевод на</label>
+            <div class="target-select">
+              <select id="target-language" aria-describedby="language-note" disabled>
+                <option value="ru" selected>Русский</option>
+                <option value="en">Английский</option>
+                <option value="pt">Португальский</option>
+              </select>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </div>
+          </div>
+        </div>
+        <p class="language-note" id="language-note">Входная речь может быть на разных языках. В прототипе доступны три языка перевода.</p>
+
+        <section class="translation-card" aria-labelledby="translation-heading">
+          <div class="card-heading"><span class="section-label" id="translation-heading">Перевод</span><span class="sample-label" id="sample-label">Пример оформления</span></div>
+          <div class="stream" id="translated-stream" aria-live="polite" aria-relevant="additions text">
+            <p class="message is-preview" id="preview-message" lang="ru">Здравствуйте! У меня запись на сегодня на десять часов.</p>
+          </div>
+          <details class="original" id="original">
+            <summary><span class="open-original">Показать исходную речь</span><span class="close-original">Скрыть исходную речь</span></summary>
+            <div class="original-copy"><p class="original-note">Пример исходной расшифровки</p><div id="source-stream"><p lang="pt">Bom dia! Tenho uma consulta marcada para hoje às dez.</p></div></div>
+          </details>
+          <div class="notice permission" id="permission-notice" hidden>
+            <strong>Нет доступа к микрофону</strong>
+            Разрешите доступ к микрофону для сайта в настройках браузера и попробуйте ещё раз. Это пример сообщения об ошибке.
+          </div>
+          <div class="notice offline" id="offline-notice" hidden>
+            <strong>Связь потеряна</strong>
+            Перевод приостановлен. Во время разрыва часть речи может быть пропущена.
+            <br><button type="button" id="resume-demo" disabled>Имитировать восстановление</button>
+          </div>
+        </section>
+
+        <div class="action-area">
+          <div class="session" aria-live="polite" aria-atomic="true">
+            <span class="status-icon" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M12 15a3.4 3.4 0 0 0 3.4-3.4V7a3.4 3.4 0 1 0-6.8 0v4.6A3.4 3.4 0 0 0 12 15Z" stroke="currentColor" stroke-width="1.7"/><path d="M5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7v2.8m-3.1 0h6.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+            <div class="status-copy"><p class="status-title" id="status-title">Готово к демонстрации</p><p class="status-description" id="status-description">Микрофон не используется</p></div>
+          </div>
+
+          <button class="primary" id="primary-action" type="button" disabled>
+            <svg id="primary-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 6 9 6-9 6V6Z" fill="currentColor"/></svg>
+            <span id="primary-label">Начать демонстрацию</span>
+          </button>
+          <p class="action-hint" id="action-hint">Заранее подготовленный текст появится по частям.</p>
+        </div>
+      </main>
+
+      <details class="scenario-box">
+        <summary>Проверить другие состояния</summary>
+        <p class="scenario-description">Это элементы прототипа для проверки интерфейса. Они не управляют микрофоном и сетью.</p>
+        <div class="scenario-actions">
+          <button type="button" id="scenario-ready" disabled>Начальный экран</button>
+          <button type="button" id="scenario-permission" disabled>Нет доступа к микрофону</button>
+          <button type="button" id="scenario-offline" disabled>Потеря соединения</button>
+        </div>
+      </details>
+      <noscript><p class="fallback">Для переключения состояний нужен JavaScript. Пример оформления выше доступен и без него.</p></noscript>
+      <p class="fallback" id="script-error" hidden>Не удалось запустить интерактивную часть. Пример оформления остаётся доступен выше.</p>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+      try {
+        const byId = id => {
+          const node = document.getElementById(id);
+          if (!node) throw new Error("Missing prototype element: " + id);
+          return node;
+        };
+        const app = byId("app");
+        const translated = byId("translated-stream");
+        const source = byId("source-stream");
+        const initialPreview = byId("preview-message");
+        const targetLanguage = byId("target-language");
+        const sampleLabel = byId("sample-label");
+        const original = byId("original");
+        const statusTitle = byId("status-title");
+        const statusDescription = byId("status-description");
+        const primary = byId("primary-action");
+        const primaryLabel = byId("primary-label");
+        const primaryIcon = byId("primary-icon");
+        const hint = byId("action-hint");
+        const permissionNotice = byId("permission-notice");
+        const offlineNotice = byId("offline-notice");
+        const resume = byId("resume-demo");
+        const readyButton = byId("scenario-ready");
+        const permissionButton = byId("scenario-permission");
+        const offlineButton = byId("scenario-offline");
+
+        const examples = [
+          { source: "Bom dia! Tenho uma consulta marcada para hoje às dez.", sourceLang: "pt", translations: { ru: "Здравствуйте! У меня запись на сегодня на десять часов.", en: "Good morning! I have an appointment today at ten.", pt: "Bom dia! Tenho uma consulta marcada para hoje às dez." } },
+          { source: "The doctor is running a few minutes late.", sourceLang: "en", translations: { ru: "Врач немного задерживается.", en: "The doctor is running a few minutes late.", pt: "O médico está alguns minutos atrasado." } },
+          { source: "Pode sentar-se aqui, please.", sourceLang: "mul", translations: { ru: "Можете присесть здесь, пожалуйста.", en: "You can sit here, please.", pt: "Pode sentar-se aqui, por favor." } },
+          { source: "Спасибо, я подожду здесь.", sourceLang: "ru", translations: { ru: "Спасибо, я подожду здесь.", en: "Thank you, I'll wait here.", pt: "Obrigado, vou esperar aqui." } }
+        ];
+        const recoveryExample = { source: "You can come in now. Thank you for waiting.", sourceLang: "en", translations: { ru: "Спасибо, что подождали. Уже можно пройти.", en: "You can come in now. Thank you for waiting.", pt: "Obrigado por esperar. Já pode entrar." } };
+        let state = "ready";
+        let nextExample = 0;
+        let timer = null;
+        let renderedMessages = [{ node: initialPreview, example: examples[0] }];
+
+        function stopTimer() {
+          if (timer !== null) window.clearTimeout(timer);
+          timer = null;
+        }
+        function setStatus(title, description) {
+          statusTitle.textContent = title;
+          statusDescription.textContent = description;
+        }
+        function setPrimary(label, icon) {
+          primaryLabel.textContent = label;
+          primaryIcon.innerHTML = icon === "stop"
+            ? '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5" fill="currentColor"></rect>'
+            : '<path d="m9 6 9 6-9 6V6Z" fill="currentColor"></path>';
+        }
+        function atBottom(element) {
+          return element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+        }
+        function renderTranslation(node, example) {
+          node.lang = targetLanguage.value;
+          node.textContent = example.translations[targetLanguage.value];
+        }
+        function clearStreams() {
+          translated.replaceChildren();
+          source.replaceChildren();
+          renderedMessages = [];
+        }
+        function appendExample(index) {
+          const example = examples[index] || recoveryExample;
+          const follow = atBottom(translated);
+          const line = document.createElement("p");
+          line.className = "message";
+          renderTranslation(line, example);
+          translated.appendChild(line);
+          renderedMessages.push({ node: line, example });
+          const originalLine = document.createElement("p");
+          originalLine.lang = example.sourceLang;
+          originalLine.textContent = example.source;
+          source.appendChild(originalLine);
+          if (follow) translated.scrollTop = translated.scrollHeight;
+        }
+        function scheduleNext() {
+          if (nextExample >= examples.length) {
+            setStatus("Имитация прослушивания", "Пример закончился · можно остановить");
+            return;
+          }
+          timer = window.setTimeout(() => {
+            if (state !== "playing") return;
+            appendExample(nextExample++);
+            scheduleNext();
+          }, 3200);
+        }
+        function setState(next) {
+          state = next;
+          app.dataset.state = next;
+          permissionNotice.hidden = next !== "permission";
+          offlineNotice.hidden = next !== "offline";
+        }
+        function showReady() {
+          stopTimer();
+          setState("ready");
+          nextExample = 0;
+          clearStreams();
+          const preview = document.createElement("p");
+          preview.className = "message is-preview";
+          renderTranslation(preview, examples[0]);
+          translated.appendChild(preview);
+          renderedMessages.push({ node: preview, example: examples[0] });
+          const sourcePreview = document.createElement("p");
+          sourcePreview.lang = examples[0].sourceLang;
+          sourcePreview.textContent = examples[0].source;
+          source.appendChild(sourcePreview);
+          original.open = false;
+          original.hidden = false;
+          sampleLabel.textContent = "Пример оформления";
+          setStatus("Готово к демонстрации", "Микрофон не используется");
+          setPrimary("Начать демонстрацию", "play");
+          hint.textContent = "Заранее подготовленный текст появится по частям.";
+        }
+        function startDemo() {
+          stopTimer();
+          setState("playing");
+          nextExample = 0;
+          clearStreams();
+          original.hidden = false;
+          sampleLabel.textContent = "Заранее подготовленный текст";
+          setStatus("Имитация прослушивания", "Микрофон не включён");
+          setPrimary("Остановить", "stop");
+          hint.textContent = "Текст примера появляется по сценарию.";
+          appendExample(nextExample++);
+          scheduleNext();
+        }
+        function stopDemo() {
+          stopTimer();
+          setState("stopped");
+          setStatus("Демонстрация остановлена", "Микрофон не включался");
+          setPrimary("Начать заново", "play");
+          hint.textContent = "При повторном запуске пример начнётся сначала.";
+        }
+        function showPermission() {
+          stopTimer();
+          setState("permission");
+          clearStreams();
+          original.hidden = true;
+          const empty = document.createElement("p");
+          empty.className = "empty-message";
+          empty.textContent = "Перевод не начался.";
+          translated.appendChild(empty);
+          sampleLabel.textContent = "Пример ошибки";
+          setStatus("Доступ к микрофону не получен", "Это демонстрация ошибки");
+          setPrimary("Вернуться к началу", "play");
+          hint.textContent = "Разрешения устройства не менялись.";
+        }
+        function showOffline() {
+          if (state === "offline") return;
+          if (state !== "playing" && state !== "stopped") {
+            startDemo();
+          }
+          stopTimer();
+          setState("offline");
+          const follow = atBottom(translated);
+          const gap = document.createElement("div");
+          gap.className = "gap-note";
+          const symbol = document.createElement("span");
+          symbol.setAttribute("aria-hidden", "true");
+          symbol.textContent = "!";
+          const text = document.createElement("span");
+          text.textContent = "Пропуск в примере — речь во время разрыва не переведена.";
+          gap.append(symbol, text);
+          translated.appendChild(gap);
+          if (follow) translated.scrollTop = translated.scrollHeight;
+          setStatus("Связь потеряна · пример", "Перевод приостановлен");
+          setPrimary("Остановить", "stop");
+          hint.textContent = "Показанный текст останется на экране.";
+        }
+        function resumeDemo() {
+          if (state !== "offline") return;
+          setState("playing");
+          setStatus("Имитация прослушивания", "Микрофон не включён");
+          setPrimary("Остановить", "stop");
+          hint.textContent = "Пропуск в примере останется виден.";
+          if (nextExample < examples.length) appendExample(nextExample++);
+          else appendExample(examples.length);
+          scheduleNext();
+        }
+
+        primary.addEventListener("click", () => {
+          if (state === "playing" || state === "offline") stopDemo();
+          else if (state === "permission") showReady();
+          else startDemo();
+        });
+        readyButton.addEventListener("click", showReady);
+        permissionButton.addEventListener("click", showPermission);
+        offlineButton.addEventListener("click", showOffline);
+        resume.addEventListener("click", resumeDemo);
+        targetLanguage.addEventListener("change", () => {
+          renderedMessages.forEach(({ node, example }) => renderTranslation(node, example));
+          if (state === "ready" || state === "playing" || state === "stopped") {
+            hint.textContent = "В прототипе показан готовый пример на выбранном языке.";
+          }
+        });
+        [primary, resume, readyButton, permissionButton, offlineButton, targetLanguage].forEach(control => { control.disabled = false; });
+      } catch (error) {
+        const fallback = document.getElementById("script-error");
+        if (fallback) fallback.hidden = false;
+        console.error("Prototype initialization failed", error);
+      }
+    })();
+  </script>
+</body>
+</html>

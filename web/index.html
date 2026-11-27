@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Личный переводчик многоязычной речи">
+  <title>Slack Translator</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main class="app" aria-labelledby="page-title">
+    <header class="app-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M5 6.5h9.5a4 4 0 0 1 4 4v1a4 4 0 0 1-4 4H10l-3.5 3v-3.3A4 4 0 0 1 3.5 11.5v-1a4 4 0 0 1 1.5-4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 10.7h6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+        <span>Slack Translator</span>
+      </div>
+      <span class="header-caption">Личный переводчик</span>
+    </header>
+
+    <section class="intro">
+      <p class="eyebrow">Для живого разговора</p>
+      <h1 id="page-title">Понимайте<br>собеседника.</h1>
+      <p>Разные языки в разговоре — один язык перевода.</p>
+    </section>
+
+    <div class="language-row">
+      <div><span class="language-label">Язык речи</span><span class="language-name">Автоматически</span></div>
+      <span class="language-arrow" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none"><path d="M4 12h15m-5-5 5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <div>
+        <label class="language-label" for="target-language">Перевод на</label>
+        <div class="target-select">
+          <select id="target-language" disabled>
+            <option value="ru" selected>Русский</option>
+            <option value="en">Английский</option>
+            <option value="pt">Португальский</option>
+            <option value="es">Испанский</option>
+            <option value="fr">Французский</option>
+            <option value="de">Немецкий</option>
+            <option value="it">Итальянский</option>
+            <option value="zh">Китайский</option>
+            <option value="ja">Японский</option>
+            <option value="ko">Корейский</option>
+            <option value="hi">Хинди</option>
+            <option value="id">Индонезийский</option>
+            <option value="vi">Вьетнамский</option>
+          </select>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m7 10 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+      </div>
+    </div>
+    <p class="language-note">Язык речи может меняться в ходе разговора.</p>
+
+    <section class="translation-card" aria-labelledby="translation-heading">
+      <div class="card-heading"><span class="section-label" id="translation-heading">Перевод</span><span class="sample-label" id="translation-label">Ожидает запуска</span></div>
+      <div class="stream" id="translated-stream"><p class="empty-message" id="translated-empty">После запуска здесь появится перевод.</p></div>
+      <details class="original" id="original" open>
+        <summary><span>Исходная речь</span></summary>
+        <div class="original-copy">
+          <p class="original-note">Фразы, уже произнесённые на выбранном языке, могут появиться только здесь.</p>
+          <div id="source-stream"><p class="empty-message" id="source-empty">Здесь появится исходная расшифровка.</p></div>
+        </div>
+      </details>
+      <p class="notice" id="notice" role="status" hidden></p>
+    </section>
+
+    <div class="action-area">
+      <div class="session" aria-live="polite" aria-atomic="true">
+        <span class="status-icon" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M12 15a3.4 3.4 0 0 0 3.4-3.4V7a3.4 3.4 0 1 0-6.8 0v4.6A3.4 3.4 0 0 0 12 15Z" stroke="currentColor" stroke-width="1.7"/><path d="M5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7v2.8m-3.1 0h6.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+        <div class="status-copy"><p class="status-title" id="status-title">Готово к переводу</p><p class="status-description" id="status-description">Микрофон выключен</p></div>
+      </div>
+      <button class="primary" id="primary-action" type="button" disabled>
+        <svg id="primary-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 6 9 6-9 6V6Z" fill="currentColor"/></svg>
+        <span id="primary-label">Начать перевод</span>
+      </button>
+      <p class="action-hint" id="action-hint">Микрофон включится после нажатия.</p>
+      <p class="privacy-note">Аудио передаётся в OpenAI. Приложение не сохраняет текст разговоров.</p>
+    </div>
+    <noscript><p class="notice">Для перевода нужно включить JavaScript.</p></noscript>
+  </main>
+</body>
+</html>
