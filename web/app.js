@@ -131,6 +131,9 @@ function onState(state, reason, detail = {}) {
     statusDescription.textContent = "Микрофон включён";
     translationLabel.textContent = "Ожидаем речь";
     hint.textContent = "Для ограничения расхода сеанс завершится через 20 минут.";
+    if (globalThis.matchMedia?.("(max-width: 560px) and (max-height: 650px)").matches) {
+      document.querySelector(".translation-card")?.scrollIntoView({ block: "start", behavior: "auto" });
+    }
     void requestWakeLock();
   } else if (state === "finishing") {
     releaseWakeLock();
