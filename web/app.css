@@ -64,7 +64,12 @@ h1 { margin: 0; font-size: clamp(30px, 8vw, 37px); font-weight: 670; line-height
   .app { padding-right: 16px; padding-left: 16px; }
   .action-area { margin-right: -16px; margin-left: -16px; padding-right: 16px; padding-left: 16px; }
   .header-caption { font-size: 10px; }
-  .language-row { grid-template-columns: minmax(0,1fr); gap: 9px; padding-right: 12px; padding-left: 12px; }
+  .language-row { grid-template-columns: minmax(0,.9fr) minmax(0,1.3fr); gap: 9px; padding-right: 12px; padding-left: 12px; }
   .message { font-size: 20px; }
+}
+@media (max-width: 560px) and (max-height: 650px) {
+  .session { margin-top: 12px; margin-bottom: 10px; }
+  .action-hint { margin-top: 6px; }
+  .privacy-note { margin-top: 4px; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }

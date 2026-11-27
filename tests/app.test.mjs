@@ -63,6 +63,8 @@ test("a microphone interruption stays between the transcript fragments before an
   await new Promise(resolve => setImmediate(resolve));
   Peer.latest.channel.open();
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.created" }) });
+  track.emit("mute");
+  track.emit("unmute");
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.output_transcript.delta", delta: "до" }) });
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.input_transcript.delta", delta: "before" }) });
   track.emit("mute");
@@ -71,10 +73,11 @@ test("a microphone interruption stays between the transcript fragments before an
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.input_transcript.delta", delta: "after" }) });
   const translated = nodes["translated-stream"].children;
   const original = nodes["source-stream"].children;
-  assert.deepEqual(translated.map(node => node.className), ["message", "gap-note", "message"]);
-  assert.deepEqual(translated.map(node => node.textContent), ["до", "Микрофон был приостановлен системой; часть речи могла быть пропущена.", "после"]);
-  assert.deepEqual(original.map(node => node.className), ["source-message", "gap-note", "source-message"]);
-  assert.deepEqual(original.map(node => node.textContent), ["before", "Микрофон был приостановлен системой; часть речи могла быть пропущена.", "after"]);
+  const gap = "Микрофон был приостановлен системой; часть речи могла быть пропущена.";
+  assert.deepEqual(translated.map(node => node.className), ["gap-note", "message", "gap-note", "message"]);
+  assert.deepEqual(translated.map(node => node.textContent), [gap, "до", gap, "после"]);
+  assert.deepEqual(original.map(node => node.className), ["gap-note", "source-message", "gap-note", "source-message"]);
+  assert.deepEqual(original.map(node => node.textContent), [gap, "before", gap, "after"]);
   nodes["primary-action"].emit("click");
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.closed" }) });
 });
