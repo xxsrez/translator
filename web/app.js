@@ -2,8 +2,14 @@ import { TranslationSession } from "./session.js";
 
 const app = document.querySelector(".app");
 const target = document.getElementById("target-language");
+const targetDisplay = document.getElementById("target-display");
+const settings = document.getElementById("settings");
+const original = document.getElementById("original");
 const translated = document.getElementById("translated-stream");
 const source = document.getElementById("source-stream");
+const jumpLatest = document.getElementById("jump-latest");
+const sourceHint = document.getElementById("source-hint");
+const sourceHintAction = document.getElementById("source-hint-action");
 const statusTitle = document.getElementById("status-title");
 const statusDescription = document.getElementById("status-description");
 const translationLabel = document.getElementById("translation-label");
@@ -43,20 +49,45 @@ function announceSession(container, kind) {
 
 function markGap(text) {
   if (!current) return;
+  const followTranslation = atBottom(translated);
+  const followSource = atBottom(source);
   announceSession(translated, "translation");
   announceSession(source, "source");
   addMarker(translated, text);
   addMarker(source, text);
   current.translation = null;
   current.source = null;
+  if (followTranslation) translated.scrollTop = translated.scrollHeight;
+  if (followSource) source.scrollTop = source.scrollHeight;
+  updateJump();
 }
 
 function atBottom(element) {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 40;
 }
 
+function updateJump() {
+  jumpLatest.hidden = atBottom(translated) || !translated.querySelector(".message, .gap-note");
+}
+
+function clearSourceHint() {
+  if (current?.sourceHintTimer) clearTimeout(current.sourceHintTimer);
+  if (current) current.sourceHintTimer = null;
+  sourceHint.hidden = true;
+}
+
 function appendText(kind, delta) {
   if (!current || !delta) return;
+  if (kind === "translation") {
+    current.translationReceived = true;
+    clearSourceHint();
+  } else if (!current.translationReceived && !current.sourceHintTimer && sourceHint.hidden && session.state === "active") {
+    const thisSession = current;
+    current.sourceHintTimer = setTimeout(() => {
+      thisSession.sourceHintTimer = null;
+      if (current === thisSession && session.state === "active" && !thisSession.translationReceived) sourceHint.hidden = false;
+    }, 3000);
+  }
   const container = kind === "translation" ? translated : source;
   const follow = atBottom(container);
   if (!current[kind]) {
@@ -77,7 +108,13 @@ function appendText(kind, delta) {
   current.received = true;
   if (kind === "translation") translationLabel.textContent = "Текущий сеанс";
   if (follow) container.scrollTop = container.scrollHeight;
+  if (kind === "translation") updateJump();
   if (delta.length > remaining) session.stop("text_limit");
+}
+
+function setEmptyMessage(text) {
+  const empty = document.getElementById("translated-empty");
+  if (empty) empty.textContent = text;
 }
 
 async function requestWakeLock() {
@@ -112,12 +149,17 @@ function errorText(reason) {
 
 function onState(state, reason, detail = {}) {
   app.dataset.state = state;
+  if (state !== "active") {
+    app.dataset.microphoneMuted = "false";
+    clearSourceHint();
+  }
   const busy = ["requesting", "connecting", "active", "finishing"].includes(state);
   target.disabled = busy;
   primary.disabled = state === "finishing";
   setButton(busy ? "Остановить" : current?.received ? "Начать новый сеанс" : "Начать перевод", busy);
   if (state === "requesting") {
     showNotice("");
+    setEmptyMessage("Подключаем перевод…");
     statusTitle.textContent = "Запрашиваем микрофон";
     statusDescription.textContent = "Ожидаем разрешение браузера";
     hint.textContent = "Разрешите доступ, чтобы начать.";
@@ -130,10 +172,8 @@ function onState(state, reason, detail = {}) {
     statusTitle.textContent = "Идёт перевод";
     statusDescription.textContent = "Микрофон включён";
     translationLabel.textContent = "Ожидаем речь";
+    setEmptyMessage("Ждём речь собеседника…");
     hint.textContent = "Для ограничения расхода сеанс завершится через 20 минут.";
-    if (globalThis.matchMedia?.("(max-width: 560px) and (max-height: 650px)").matches) {
-      document.querySelector(".translation-card")?.scrollIntoView({ block: "start", behavior: "auto" });
-    }
     void requestWakeLock();
   } else if (state === "finishing") {
     releaseWakeLock();
@@ -145,6 +185,7 @@ function onState(state, reason, detail = {}) {
     statusTitle.textContent = "Перевод остановлен";
     statusDescription.textContent = "Микрофон выключен";
     translationLabel.textContent = current?.received ? "Сеанс завершён" : "Ожидает запуска";
+    setEmptyMessage("Нажмите «Начать перевод» — текст появится здесь.");
     hint.textContent = "Текст останется на экране до закрытия страницы.";
     if (reason === "hidden") showNotice("Страница ушла в фон: микрофон выключен. Для продолжения начните новый сеанс.");
     else if (reason === "limit") showNotice("Сеанс завершён через 20 минут. Для продолжения начните новый сеанс.");
@@ -160,6 +201,7 @@ function onState(state, reason, detail = {}) {
     statusTitle.textContent = "Перевод остановлен";
     statusDescription.textContent = "Микрофон выключен";
     translationLabel.textContent = "Нет соединения";
+    setEmptyMessage("Нажмите «Начать перевод», чтобы попробовать снова.");
     hint.textContent = "Начните новый сеанс, когда будете готовы.";
     const message = errorText(reason);
     if (["connection", "offline", "microphone_ended", "timeout", "service"].includes(reason)) markGap(message);
@@ -175,12 +217,18 @@ const session = new TranslationSession({
   onText: appendText,
   onNotice: reason => {
     if (reason === "microphone_muted") {
+      app.dataset.microphoneMuted = "true";
+      statusTitle.textContent = "Микрофон приостановлен";
+      statusDescription.textContent = "Часть речи может быть пропущена";
       if (current && !current.microphoneMuted) {
         current.microphoneMuted = true;
         markGap("Микрофон был приостановлен системой; часть речи могла быть пропущена.");
       }
       showNotice("Микрофон временно приостановлен системой. Часть речи может быть пропущена.");
     } else {
+      app.dataset.microphoneMuted = "false";
+      statusTitle.textContent = "Идёт перевод";
+      statusDescription.textContent = "Микрофон включён";
       if (current) current.microphoneMuted = false;
       showNotice("");
     }
@@ -188,14 +236,18 @@ const session = new TranslationSession({
 });
 
 primary.addEventListener("click", () => {
+  settings.open = false;
   if (["requesting", "connecting", "active", "finishing"].includes(session.state)) {
     session.stop();
     return;
   }
+  clearSourceHint();
   current = {
     language: target.value,
     languageLabel: target.selectedOptions[0].textContent,
     received: false,
+    translationReceived: false,
+    sourceHintTimer: null,
     translation: null,
     source: null,
     announced: { translation: false, source: false },
@@ -205,6 +257,18 @@ primary.addEventListener("click", () => {
     },
   };
   void session.start(target.value);
+});
+target.addEventListener("change", () => { targetDisplay.textContent = target.selectedOptions[0].textContent; });
+original.addEventListener("toggle", () => { if (original.open) source.scrollTop = source.scrollHeight; });
+sourceHintAction.addEventListener("click", () => {
+  settings.open = true;
+  original.open = true;
+  source.scrollTop = source.scrollHeight;
+});
+translated.addEventListener("scroll", updateJump);
+jumpLatest.addEventListener("click", () => {
+  translated.scrollTop = translated.scrollHeight;
+  updateJump();
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden) session.stop("hidden"); });
 globalThis.addEventListener("pagehide", () => session.stop("hidden"));

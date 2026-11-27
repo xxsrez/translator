@@ -41,14 +41,15 @@ class Peer extends Events {
   close() { this.connectionState = "closed"; this.emit("connectionstatechange"); }
 }
 
-test("a microphone interruption stays between the transcript fragments before and after it", async () => {
-  const ids = ["target-language", "translated-stream", "source-stream", "status-title", "status-description", "translation-label", "primary-action", "primary-label", "primary-icon", "action-hint", "notice", "translated-empty", "source-empty"];
+test("source-only speech is accessible, transcript gaps stay ordered and manual scrolling is respected", async () => {
+  const ids = ["target-language", "target-display", "settings", "original", "jump-latest", "source-hint", "source-hint-action", "translated-stream", "source-stream", "status-title", "status-description", "translation-label", "primary-action", "primary-label", "primary-icon", "action-hint", "notice", "translated-empty", "source-empty"];
   const nodes = Object.fromEntries(ids.map(id => [id, new Element(id)]));
   const app = new Element("app");
   nodes["target-language"].value = "ru";
   nodes["target-language"].selectedOptions = [{ textContent: "Русский" }];
   nodes["translated-stream"].appendChild(nodes["translated-empty"]);
   nodes["source-stream"].appendChild(nodes["source-empty"]);
+  nodes["source-hint"].hidden = true;
   const documentEvents = new Events();
   const document = { hidden: false, querySelector: () => app, getElementById: id => nodes[id]?.removed ? null : nodes[id], createElement: () => new Element(), createTextNode: text => new TextNode(text), addEventListener: documentEvents.addEventListener.bind(documentEvents) };
   const track = new Track();
@@ -59,14 +60,33 @@ test("a microphone interruption stays between the transcript fragments before an
   Object.defineProperty(globalThis, "fetch", { configurable: true, value: async url => url === "/api/session" ? Response.json({ value: "temporary" }) : new Response("answer") });
   Object.defineProperty(globalThis, "addEventListener", { configurable: true, value: () => {} });
   await import("../web/app.js");
+  nodes["target-language"].selectedOptions = [{ textContent: "Португальский" }];
+  nodes["target-language"].emit("change");
+  assert.equal(nodes["target-display"].textContent, "Португальский");
+  nodes["target-language"].selectedOptions = [{ textContent: "Русский" }];
+  nodes["settings"].open = true;
   nodes["primary-action"].emit("click");
+  assert.equal(nodes["settings"].open, false);
   await new Promise(resolve => setImmediate(resolve));
   Peer.latest.channel.open();
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.created" }) });
   track.emit("mute");
+  assert.equal(nodes["status-title"].textContent, "Микрофон приостановлен");
   track.emit("unmute");
-  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.output_transcript.delta", delta: "до" }) });
+  assert.equal(nodes["status-title"].textContent, "Идёт перевод");
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.input_transcript.delta", delta: "before" }) });
+  await new Promise(resolve => setTimeout(resolve, 3100));
+  assert.equal(nodes["source-hint"].hidden, false);
+  nodes["source-hint-action"].emit("click");
+  assert.equal(nodes["settings"].open, true);
+  assert.equal(nodes["original"].open, true);
+  Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.output_transcript.delta", delta: "до" }) });
+  assert.equal(nodes["source-hint"].hidden, true);
+  nodes["translated-stream"].scrollHeight = 1000;
+  nodes["translated-stream"].clientHeight = 100;
+  nodes["translated-stream"].scrollTop = 100;
+  nodes["translated-stream"].emit("scroll");
+  assert.equal(nodes["jump-latest"].hidden, false);
   track.emit("mute");
   track.emit("unmute");
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.output_transcript.delta", delta: "после" }) });
@@ -78,6 +98,14 @@ test("a microphone interruption stays between the transcript fragments before an
   assert.deepEqual(translated.map(node => node.textContent), [gap, "до", gap, "после"]);
   assert.deepEqual(original.map(node => node.className), ["gap-note", "source-message", "gap-note", "source-message"]);
   assert.deepEqual(original.map(node => node.textContent), [gap, "before", gap, "after"]);
+  assert.equal(nodes["translated-stream"].scrollTop, 100);
+  nodes["jump-latest"].emit("click");
+  assert.equal(nodes["translated-stream"].scrollTop, 1000);
+  assert.equal(nodes["jump-latest"].hidden, true);
+  nodes["source-stream"].scrollHeight = 600;
+  nodes["original"].open = true;
+  nodes["original"].emit("toggle");
+  assert.equal(nodes["source-stream"].scrollTop, 600);
   nodes["primary-action"].emit("click");
   Peer.latest.channel.emit("message", { data: JSON.stringify({ type: "session.closed" }) });
 });
