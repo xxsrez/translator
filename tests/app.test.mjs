@@ -14,6 +14,8 @@ class Element extends Events {
   set textContent(value) { this._text = String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(item => item.textContent).join(""); }
   set innerHTML(value) { this._html = value; }
+  setAttribute(name, value) { (this.attributes ||= {})[name] = value; }
+  replaceChildren(...nodes) { this.children = []; this._text = ""; for (const node of nodes) this.appendChild(node); }
   appendChild(node) { node.parent = this; this.children.push(node); return node; }
   remove() { this.removed = true; if (this.parent) this.parent.children = this.parent.children.filter(item => item !== this); }
   querySelector(selector) {
@@ -25,9 +27,9 @@ class Track extends Events {
   constructor() { super(); this.readyState = "live"; }
   stop() { this.stopped = true; this.readyState = "ended"; this.emit("ended"); }
 }
-class AudioNode { connect() { return this; } disconnect() {} }
-class AudioContext {
-  constructor() { this.state = "running"; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; }
+class AudioNode extends Events { connect() { return this; } disconnect() {} }
+class AudioContext extends Events {
+  constructor() { super(); this.state = "running"; this.destination = {}; this.audioWorklet = { addModule: async () => {} }; }
   async resume() {}
   async close() { this.state = "closed"; }
   createMediaStreamSource() { return new AudioNode(); }
@@ -35,6 +37,8 @@ class AudioContext {
 }
 class Capture extends AudioNode {
   constructor() { super(); this.port = { onmessage: null, postMessage() {} }; Capture.latest = this; }
+  ready() { this.port.onmessage({ data: { type: "ready" } }); }
+  flushed() { this.port.onmessage({ data: { type: "flushed", packets: 0 } }); }
 }
 class Socket extends Events {
   constructor() { super(); this.readyState = 0; this.bufferedAmount = 0; this.sent = []; Socket.latest = this; }
@@ -43,97 +47,130 @@ class Socket extends Events {
   close() { this.readyState = 3; this.emit("close"); }
   event(value) { this.emit("message", { data: JSON.stringify(value) }); }
 }
+const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test("speech slots keep their order when translations finish out of order or fail", async () => {
-  const ids = ["target-language", "target-display", "settings", "original", "jump-latest", "translated-stream", "source-stream", "status-title", "status-description", "translation-label", "primary-action", "primary-label", "primary-icon", "action-hint", "notice", "translated-empty", "source-empty"];
+test("one conversation survives pause, gains a second language, and drains both queues", async () => {
+  const ids = ["target-language", "second-language", "target-display", "second-display", "second-pane", "settings", "original", "jump-latest", "second-jump-latest", "translated-stream", "second-stream", "source-stream", "status-title", "status-description", "translation-label", "startup-message", "primary-action", "primary-label", "primary-icon", "action-hint", "notice", "source-empty"];
   const nodes = Object.fromEntries(ids.map(id => [id, new Element(id)]));
   const app = new Element("app");
+  nodes["target-language"].options = [{ value: "ru", textContent: "Russian" }, { value: "pt", textContent: "Portuguese" }];
+  nodes["second-language"].options = [{ value: "", textContent: "None" }, { value: "ru", textContent: "Russian" }, { value: "pt", textContent: "Portuguese" }];
   nodes["target-language"].value = "ru";
-  nodes["target-language"].selectedOptions = [{ textContent: "Русский" }];
-  nodes["translated-stream"].appendChild(nodes["translated-empty"]);
+  nodes["second-language"].value = "";
+  for (const id of ["target-language", "second-language"]) {
+    Object.defineProperty(nodes[id], "selectedOptions", { get() { return this.options.filter(option => option.value === this.value); } });
+  }
   nodes["source-stream"].appendChild(nodes["source-empty"]);
   const documentEvents = new Events();
   const document = {
     hidden: false, querySelector: () => app, getElementById: id => nodes[id]?.removed ? null : nodes[id],
     createElement: () => new Element(), addEventListener: documentEvents.addEventListener.bind(documentEvents),
   };
-  const track = new Track();
-  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  const tracks = [];
   const globalEvents = new Events();
   Object.defineProperty(globalThis, "document", { configurable: true, value: document });
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: async () => stream } } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: async () => {
+    const track = new Track(); tracks.push(track);
+    return { getTracks: () => [track], getAudioTracks: () => [track] };
+  } } } });
   Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: AudioContext });
   Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: Capture });
   Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: Socket });
   Object.defineProperty(globalThis, "fetch", { configurable: true, value: async () => Response.json({ value: "temporary", translation_value: "text-temporary" }) });
   Object.defineProperty(globalThis, "addEventListener", { configurable: true, value: globalEvents.addEventListener.bind(globalEvents) });
   await import("../web/app.js");
-  nodes["target-language"].selectedOptions = [{ textContent: "Португальский" }];
-  nodes["target-language"].emit("change");
-  assert.equal(nodes["target-display"].textContent, "Португальский");
-  nodes["target-language"].selectedOptions = [{ textContent: "Русский" }];
-  nodes["settings"].open = true;
-  nodes["primary-action"].emit("click");
-  assert.equal(nodes["settings"].open, false);
-  await new Promise(resolve => setImmediate(resolve));
-  const textSocket = Socket.latest;
-  textSocket.open();
-  textSocket.event({ type: "session.created" });
-  await new Promise(resolve => setImmediate(resolve));
-  Socket.latest.open();
-  Socket.latest.event({ type: "session.updated" });
-  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
-  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "b", previous_item_id: "a" });
-  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Спасибо, я всё понял.", languages: [{ code: "ru" }] });
-  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "Good morning.", languages: [{ code: "en" }] });
+
+  async function start() {
+    nodes["primary-action"].emit("click");
+    assert.equal(app.dataset.state, "requesting");
+    assert.equal(nodes["primary-label"].textContent, "Cancel");
+    await tick();
+    const textSocket = Socket.latest;
+    textSocket.open();
+    textSocket.event({ type: "session.created" });
+    await tick();
+    const audioSocket = Socket.latest;
+    audioSocket.open();
+    audioSocket.event({ type: "session.updated" });
+    assert.equal(app.dataset.state, "connecting");
+    Capture.latest.ready();
+    assert.equal(app.dataset.state, "active");
+    return { textSocket, audioSocket, capture: Capture.latest, track: tracks.at(-1) };
+  }
+  function speech(audioSocket, id, previous, transcript, languages) {
+    audioSocket.event({ type: "input_audio_buffer.committed", item_id: id, previous_item_id: previous });
+    audioSocket.event({ type: "conversation.item.input_audio_transcription.completed", item_id: id, transcript, languages: languages.map(code => ({ code })) });
+  }
+  function answer(textSocket, id, parts) {
+    textSocket.event({ type: "response.done", response: {
+      status: "completed", metadata: { request_id: String(id) }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ parts }) }] }],
+    } });
+  }
+  function pause(run) {
+    nodes["primary-action"].emit("click");
+    assert.equal(run.track.stopped, true);
+    assert.equal(nodes["status-title"].textContent, "Finishing translation");
+    run.capture.flushed();
+    run.audioSocket.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+    const eventId = run.audioSocket.sent.at(-1).event_id;
+    run.audioSocket.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: eventId } });
+  }
+
+  assert.equal(nodes["target-display"].textContent, "Russian");
+  assert.equal(nodes["second-pane"].hidden, true);
+  const first = await start();
+  speech(first.audioSocket, "same-id", null, "Привет.", ["ru"]);
+  answer(first.textSocket, 1, [{ source: "Привет.", keep: true, translation: "" }]);
+  await tick();
+  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Привет."]);
+  pause(first);
+  assert.equal(nodes["status-title"].textContent, "Paused");
+  assert.equal(nodes["primary-label"].textContent, "Resume translation");
+  assert.equal(nodes.notice.hidden, true);
+
   nodes["translated-stream"].scrollHeight = 1000;
   nodes["translated-stream"].clientHeight = 100;
   nodes["translated-stream"].scrollTop = 100;
-  nodes["translated-stream"].emit("scroll");
-  assert.equal(nodes["jump-latest"].hidden, false);
-  const answer = (id, parts) => textSocket.event({ type: "response.done", response: {
-    status: "completed", metadata: { request_id: id }, output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ parts }) }] }],
-  } });
-  answer("2", [{ source: "Good morning.", keep: false, translation: "Доброе утро." }]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Перевожу…", "Доброе утро."]);
+  const firstNode = nodes["translated-stream"].children[0];
+  nodes["second-language"].value = "pt";
+  nodes["second-language"].emit("change");
+  assert.equal(nodes["second-pane"].hidden, false);
+  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Привет."]);
+  assert.equal(nodes["translated-stream"].children[0], firstNode);
   assert.equal(nodes["translated-stream"].scrollTop, 100);
-  answer("1", [{ source: "Спасибо, я всё понял.", keep: true, translation: "" }]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Спасибо, я всё понял.", "Доброе утро."]);
-  nodes["jump-latest"].emit("click");
-  assert.equal(nodes["translated-stream"].scrollTop, 1000);
-  assert.equal(nodes["jump-latest"].hidden, true);
-  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "x", previous_item_id: "b" });
-  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "x", transcript: "Hello.", languages: [{ code: "en" }] });
-  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "y", previous_item_id: "x" });
-  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "y", transcript: "Where?", languages: [{ code: "en" }] });
-  answer("3", [{ source: "wrong", keep: false, translation: "неверно" }]);
-  answer("4", [{ source: "wrong", keep: false, translation: "неверно" }]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(textSocket.sent.map(request => request.response.metadata.request_id), ["1", "2", "3", "4", "5", "6"]);
-  assert.match(textSocket.sent[4].response.instructions, /previous output could not be verified/);
-  answer("5", [{ source: "Hello.", keep: false, translation: "Привет." }]);
-  answer("6", [{ source: "wrong again", keep: false, translation: "неверно" }]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Спасибо, я всё понял.", "Доброе утро.", "Привет.", "Не переведено: Where?"]);
-  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "c", previous_item_id: "y" });
-  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "c", transcript: "Bonjour.", languages: [{ code: "fr" }] });
-  nodes["primary-action"].emit("click");
-  assert.equal(nodes["status-title"].textContent, "Завершаем перевод");
-  Capture.latest.port.onmessage({ data: { type: "flushed" } });
-  await new Promise(resolve => setTimeout(resolve, 3100));
-  assert.equal(nodes["status-title"].textContent, "Завершаем перевод");
+  assert.match(nodes["second-stream"].textContent, /Waiting for translation/);
+  await tick();
+  const historySocket = Socket.latest;
+  historySocket.open();
+  historySocket.event({ type: "session.created" });
+  await tick();
+  assert.equal(tracks.length, 1, "translating earlier speech must not reopen the microphone");
+  answer(historySocket, 1, [{ source: "Привет.", keep: false, translation: "Olá." }]);
+  await tick();
+  assert.deepEqual(nodes["second-stream"].children.map(node => node.textContent), ["Olá."]);
+  assert.equal(nodes["status-title"].textContent, "Paused");
+
+  const next = await start();
+  speech(next.audioSocket, "same-id", null, "Bom dia.", ["pt"]);
+  answer(next.textSocket, 2, [{ source: "Bom dia.", keep: true, translation: "" }]);
+  answer(next.textSocket, 1, [{ source: "Bom dia.", keep: false, translation: "Добрый день." }]);
+  await tick();
+  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Привет.", "Добрый день."]);
+  assert.deepEqual(nodes["second-stream"].children.map(node => node.textContent), ["Olá.", "Bom dia."]);
+
+  speech(next.audioSocket, "last", "same-id", "Adeus.", ["pt"]);
+  pause(next);
   assert.equal(nodes["primary-action"].disabled, true);
-  globalEvents.emit("pagehide");
-  await new Promise(resolve => setImmediate(resolve));
-  const tail = "Последняя фраза могла остаться незавершённой.";
-  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Спасибо, я всё понял.", "Доброе утро.", "Привет.", "Не переведено: Where?", "Не переведено: Bonjour.", tail]);
-  assert.deepEqual(nodes["source-stream"].children.map(node => node.textContent), ["Спасибо, я всё понял.", "Good morning.", "Hello.", "Where?", "Bonjour.", tail]);
-  assert.equal(textSocket.readyState, 3);
-  nodes["source-stream"].scrollHeight = 600;
-  nodes["original"].open = true;
-  nodes["original"].emit("toggle");
-  assert.equal(nodes["source-stream"].scrollTop, 600);
-  assert.equal(track.stopped, true);
+  assert.equal(nodes["target-language"].disabled, true);
+  await new Promise(resolve => setTimeout(resolve, 10100));
+  assert.equal(nodes["status-title"].textContent, "Finishing translation");
+  assert.equal(nodes["primary-action"].disabled, true);
+  answer(next.textSocket, 3, [{ source: "Adeus.", keep: false, translation: "До свидания." }]);
+  answer(next.textSocket, 4, [{ source: "Adeus.", keep: true, translation: "" }]);
+  await tick();
+  assert.equal(nodes["status-title"].textContent, "Paused");
+  assert.equal(nodes["primary-action"].disabled, false);
+  assert.equal(nodes.notice.hidden, true);
+  assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Привет.", "Добрый день.", "До свидания."]);
+  assert.deepEqual(nodes["second-stream"].children.map(node => node.textContent), ["Olá.", "Bom dia.", "Adeus."]);
 });

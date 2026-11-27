@@ -53,7 +53,7 @@ test("session issues two short-lived keys and no conversation text passes throug
   assert.equal(configs[0].session.type, "transcription");
   assert.equal(configs[0].session.audio.input.transcription.model, "gpt-transcribe");
   assert.equal(configs[0].session.audio.input.turn_detection.type, "server_vad");
-  assert.equal(configs[1].session.model, "gpt-realtime-mini");
+  assert.equal(configs[1].session.model, "gpt-realtime-2.1-mini");
   assert.equal((await worker.fetch(request("/api/translate", { method: "POST", headers: identity }), {})).status, 405);
 });
 

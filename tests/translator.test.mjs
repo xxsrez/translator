@@ -36,6 +36,37 @@ test("Russian words are retained in a mixed-script phrase when detection reports
   assert.equal(renderTranslation(result(parts), "Привет, hello.", "ru", ["en"]), "Привет, здравствуй.");
 });
 
+test("Portuguese words survive a Russian-only language hint in a mixed-script phrase", () => {
+  const parts = [
+    { source: "Привет, ", keep: false, translation: "Olá," },
+    { source: "obrigado!", keep: true, translation: "" },
+  ];
+  assert.equal(renderTranslation(result(parts), "Привет, obrigado!", "pt", ["ru"]), "Olá, obrigado!");
+  assert.equal(renderTranslation(result(parts), "Привет, obrigado!", "pt", ["ru", "pt"]), "Olá, obrigado!");
+  assert.equal(renderTranslation(result([{ source: "Привет, obrigado!", keep: true, translation: "" }]), "Привет, obrigado!", "pt", ["ru", "pt"]), null);
+});
+
+test("a mixed English and Portuguese turn can translate the English part even if only Portuguese was detected", () => {
+  const parts = [
+    { source: "Obrigado, ", source_language: "pt", keep: true, translation: "" },
+    { source: "thank you.", source_language: "en", keep: false, translation: "muito obrigado." },
+  ];
+  assert.equal(renderTranslation(result(parts), "Obrigado, thank you.", "pt", ["pt"]), "Obrigado, muito obrigado.");
+});
+
+test("a split Portuguese turn cannot silently paraphrase its Portuguese parts", () => {
+  const parts = [
+    { source: "Bom dia. ", source_language: "pt", keep: false, translation: "Olá." },
+    { source: "Obrigado.", source_language: "pt", keep: true, translation: "" },
+  ];
+  assert.equal(renderTranslation(result(parts), "Bom dia. Obrigado.", "pt", ["pt"]), null);
+});
+
+test("a Russian fragment is not lost when a language hint omits Russian", () => {
+  const source = "Спасибо, всё понятно.";
+  assert.equal(renderTranslation(result([{ source, keep: true, translation: "" }]), source, "ru", ["pt"]), source);
+});
+
 test("a different detected Cyrillic language cannot be silently kept as Russian", () => {
   const parts = [
     { source: "Дякую, ", keep: true, translation: "" },
@@ -118,7 +149,7 @@ test("direct OpenAI responses are matched to their request when results arrive o
   await connecting;
   const a = translator.translate("Hello.", "ru", ["en"]);
   const b = translator.translate("Thanks.", "ru", ["en"]);
-  assert.equal(Socket.latest.url, "wss://api.openai.com/v1/realtime?model=gpt-realtime-mini");
+  assert.equal(Socket.latest.url, "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini");
   assert.equal(Socket.latest.sent[0].response.conversation, "none");
   assert.equal(Socket.latest.sent[0].response.metadata.request_id, "1");
   const responseB = result([{ source: "Thanks.", keep: false, translation: "Спасибо." }]);
@@ -157,7 +188,7 @@ test("malformed responses reject pending translations without leaving a stuck pr
   translator.close();
 });
 
-test("a translation timeout closes the connection and rejects every in-flight response", async () => {
+test("a translation timeout rejects only that request and leaves other translations running", async () => {
   const timers = new Map();
   let next = 0, failures = 0;
   const clock = {
@@ -169,12 +200,19 @@ test("a translation timeout closes the connection and rejects every in-flight re
   Socket.latest.open();
   Socket.latest.event({ type: "session.created" });
   await connecting;
-  const first = assert.rejects(translator.translate("Hello.", "ru", ["en"]), /translation_closed/);
-  const second = assert.rejects(translator.translate("Thanks.", "ru", ["en"]), /translation_closed/);
-  const timeout = [...timers.values()].find(timer => timer.ms === 20000);
+  const first = assert.rejects(translator.translate("Hello.", "ru", ["en"]), /translation_timeout/);
+  const second = translator.translate("Thanks.", "ru", ["en"]);
+  const [timeoutId, timeout] = [...timers.entries()].find(([, timer]) => timer.ms === 20000);
+  timers.delete(timeoutId);
   timeout.fn();
-  await Promise.all([first, second]);
-  assert.equal(failures, 1);
-  assert.equal(Socket.latest.readyState, 3);
+  Socket.latest.event({ type: "error", error: { code: "late_error", event_id: "translation-1" } });
+  const response = result([{ source: "Thanks.", keep: false, translation: "Спасибо." }]);
+  response.metadata = { request_id: "2" };
+  Socket.latest.event({ type: "response.done", response });
+  await first;
+  assert.equal(await second, "Спасибо.");
+  assert.equal(failures, 0);
+  assert.equal(Socket.latest.readyState, 1);
   assert.equal(timers.size, 0);
+  translator.close();
 });

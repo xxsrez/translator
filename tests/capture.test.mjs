@@ -37,3 +37,18 @@ test("audio worklet converts common sample rates into 24 kHz mono PCM and flushe
     assert.equal(processor.port.messages.at(-1).type, "flushed");
   }
 });
+
+test("flush seals a partial capture and reports the final packet exactly once", () => {
+  const processor = makeProcessor(48000);
+  processor.process([[new Float32Array(129).fill(0.25)]]);
+  processor.port.onmessage({ data: { type: "flush" } });
+  const messages = processor.port.messages;
+  assert.equal(messages.filter(item => item.type === "ready").length, 1);
+  const packets = messages.filter(item => item.type === "audio");
+  assert.equal(packets.length, 1);
+  assert.equal(packets[0].buffer.byteLength, 130);
+  assert.deepEqual({ packets: messages.at(-1).packets, samples: messages.at(-1).samples }, { packets: 1, samples: 65 });
+  assert.equal(processor.process([[new Float32Array(128).fill(0.25)]]), false);
+  processor.port.onmessage({ data: { type: "flush" } });
+  assert.equal(messages.filter(item => item.type === "audio").length, 1);
+});

@@ -33,10 +33,12 @@ class Capture extends AudioNode {
   constructor() {
     super();
     this.port = { onmessage: null, sent: [], postMessage(message) { this.sent.push(message); } };
+    this.packets = 0;
     Capture.latest = this;
   }
-  audio(bytes) { this.port.onmessage({ data: { type: "audio", buffer: Uint8Array.from(bytes).buffer } }); }
-  flushed() { this.port.onmessage({ data: { type: "flushed" } }); }
+  ready() { this.port.onmessage({ data: { type: "ready" } }); }
+  audio(bytes) { this.packets++; this.port.onmessage({ data: { type: "audio", buffer: Uint8Array.from(bytes).buffer } }); }
+  flushed() { this.port.onmessage({ data: { type: "flushed", packets: this.packets } }); }
 }
 class Socket extends Events {
   constructor(url, protocols) {
@@ -48,7 +50,7 @@ class Socket extends Events {
   event(value) { this.emit("message", { data: JSON.stringify(value) }); }
 }
 class TextTranslator {
-  async connect() {}
+  async connect() { this.ready = true; }
   close() { this.closed = true; }
 }
 function fixture(overrides = {}) {
@@ -81,6 +83,7 @@ async function activate(fixture) {
   await fixture.session.start("ru");
   Socket.latest.open();
   Socket.latest.event({ type: "session.updated" });
+  Capture.latest.ready();
 }
 
 test("ordered speech slots survive out-of-order transcription and finish after draining", async () => {
@@ -93,6 +96,8 @@ test("ordered speech slots survive out-of-order transcription and finish after d
   assert.equal(Socket.latest.sent[0].session.audio.input.transcription.model, "gpt-transcribe");
   assert.equal(f.session.state, "connecting");
   Socket.latest.event({ type: "session.updated", event_id: "ready" });
+  assert.equal(f.session.state, "connecting");
+  Capture.latest.ready();
   assert.equal(f.session.state, "active");
   Capture.latest.audio([1, 2, 3, 4]);
   assert.equal(Socket.latest.sent.at(-1).type, "input_audio_buffer.append");
@@ -112,11 +117,19 @@ test("ordered speech slots survive out-of-order transcription and finish after d
   assert.deepEqual(Capture.latest.port.sent, [{ type: "flush" }]);
   Capture.latest.audio([5, 6]);
   Capture.latest.flushed();
-  assert.equal(Socket.latest.sent.filter(item => item.type === "input_audio_buffer.append").length, 9);
-  runTimer(f, 3000);
+  assert.equal(Socket.latest.sent.filter(item => item.type === "input_audio_buffer.append").length, 2);
+  assert.equal(Socket.latest.sent.at(-1).session.audio.input.turn_detection, null);
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  assert.equal(Socket.latest.sent.at(-1).type, "input_audio_buffer.commit");
+  const barrierId = Socket.latest.sent.at(-1).event_id;
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "c", previous_item_id: "b" });
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: barrierId } });
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "c", transcript: "Last words.", languages: [{ code: "en" }] });
   assert.equal(f.session.state, "stopped");
   assert.equal(f.states.at(-1).detail.tailIncomplete, false);
-  assert.equal(f.states.at(-1).detail.tailRisk, true);
+  assert.equal(f.segments.at(-1).transcript, "Last words.");
   assert.equal(Socket.latest.readyState, 3);
   assert.equal(AudioContext.latest.state, "closed");
   assert.equal(f.timers.size, 0);
@@ -131,14 +144,14 @@ test("transcription results received before their commit are reconciled by item 
   f.session.stop("hidden");
 });
 
-test("empty or malformed committed speech is reported as a failed segment", async () => {
+test("empty transcription is omitted and malformed transcription is reported", async () => {
   const f = fixture();
   await activate(f);
   Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
   Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "" });
   Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "b", previous_item_id: "a" });
   Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "b" });
-  assert.deepEqual(f.segments, [{ type: "start", id: "a" }, { type: "failed", id: "a" }, { type: "start", id: "b" }, { type: "failed", id: "b" }]);
+  assert.deepEqual(f.segments, [{ type: "start", id: "a" }, { type: "empty", id: "a" }, { type: "start", id: "b" }, { type: "failed", id: "b" }]);
   f.session.stop("hidden");
 });
 
@@ -182,20 +195,51 @@ test("a long speech turn is committed, and an interruption is reported", async (
 test("a system-suspended audio context stops the session and reports the interruption", async () => {
   const f = fixture();
   await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
   AudioContext.latest.state = "interrupted";
   AudioContext.latest.emit("statechange");
-  assert.equal(f.session.state, "error");
-  assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.session.state, "finishing");
   assert.equal(f.track.stopped, true);
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const barrierId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: barrierId } });
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Already captured." });
+  assert.equal(f.session.state, "stopped");
+  assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.states.at(-1).detail.tailIncomplete, true);
+  assert.equal(f.segments.at(-1).transcript, "Already captured.");
 });
 
 test("a failed audio processor stops capture and reports missing audio", async () => {
   const f = fixture();
   await activate(f);
   Capture.latest.emit("processorerror");
-  assert.equal(f.session.state, "error");
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const barrierId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: barrierId } });
+  assert.equal(f.session.state, "stopped");
   assert.equal(f.states.at(-1).reason, "audio_interrupted");
+  assert.equal(f.states.at(-1).detail.tailIncomplete, true);
   assert.equal(f.track.stopped, true);
+});
+
+test("an ended microphone drains speech already accepted by the service", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
+  f.track.stop();
+  assert.equal(f.session.state, "finishing");
+  Capture.latest.flushed();
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const barrierId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: barrierId } });
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "Before interruption." });
+  assert.equal(f.session.state, "stopped");
+  assert.equal(f.states.at(-1).reason, "microphone_ended");
+  assert.equal(f.segments.at(-1).transcript, "Before interruption.");
 });
 
 test("audio interruption during connection prevents a false active state", async () => {
@@ -270,9 +314,9 @@ test("drain timeout marks unfinished transcript and the tail", async () => {
   Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "a", previous_item_id: null });
   f.session.stop();
   Capture.latest.flushed();
-  runTimer(f, 3000);
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
   assert.equal(f.session.state, "finishing");
-  runTimer(f, 15000);
+  runTimer(f, 60000);
   assert.equal(f.session.state, "stopped");
   assert.deepEqual(f.segments.at(-1), { type: "failed", id: "a" });
   assert.equal(f.states.at(-1).detail.tailIncomplete, true);
@@ -285,6 +329,77 @@ test("local duration limit stops the microphone", async () => {
   assert.equal(f.session.state, "finishing");
   assert.equal(f.track.stopped, true);
   Capture.latest.flushed();
-  runTimer(f, 3000);
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const eventId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: eventId } });
   assert.equal(f.states.at(-1).reason, "limit");
+});
+
+test("an automatic VAD commit before finalization is processed before the empty final commit", async () => {
+  const f = fixture();
+  await activate(f);
+  f.session.stop();
+  Capture.latest.flushed();
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "tail", previous_item_id: null });
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const eventId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: eventId } });
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "tail", transcript: "Last phrase." });
+  assert.equal(f.session.state, "stopped");
+  assert.equal(f.states.at(-1).detail.tailIncomplete, false);
+});
+
+test("a delayed worklet flush does not discard its last packet", async () => {
+  const f = fixture();
+  await activate(f);
+  f.session.stop();
+  assert.equal(f.session.state, "finishing");
+  assert.ok(![...f.timers.values()].some(timer => timer.ms === 800));
+  Capture.latest.audio([1, 2, 3, 4]);
+  Capture.latest.flushed();
+  assert.equal(Socket.latest.sent.filter(item => item.type === "input_audio_buffer.append").length, 1);
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const barrierId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "tail", previous_item_id: null });
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: barrierId } });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "tail", transcript: "The tail." });
+  assert.equal(f.states.at(-1).detail.tailIncomplete, false);
+});
+
+test("a late automatic VAD commit does not masquerade as the final commit", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.speech_started", item_id: "auto" });
+  Socket.latest.event({ type: "input_audio_buffer.speech_stopped", item_id: "auto" });
+  f.session.stop();
+  Capture.latest.flushed();
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const finalId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "auto", previous_item_id: null });
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "auto", transcript: "Earlier speech." });
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: finalId } });
+  assert.equal(f.session.state, "stopped");
+  assert.equal(f.states.at(-1).detail.tailIncomplete, false);
+});
+
+test("pause waits for an earlier forced commit before sending the final commit", async () => {
+  const f = fixture();
+  await activate(f);
+  Socket.latest.event({ type: "input_audio_buffer.speech_started", item_id: "earlier" });
+  runTimer(f, 8000);
+  const forcedId = Socket.latest.sent.at(-1).event_id;
+  f.session.stop();
+  Capture.latest.flushed();
+  Socket.latest.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  assert.equal(f.session.finishStage, "waiting_for_forced");
+  Socket.latest.event({ type: "input_audio_buffer.committed", item_id: "earlier", previous_item_id: null });
+  assert.equal(f.session.finishStage, "final_commit");
+  assert.notEqual(Socket.latest.sent.at(-1).event_id, forcedId);
+  const finalId = Socket.latest.sent.at(-1).event_id;
+  Socket.latest.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: finalId } });
+  assert.equal(f.session.state, "finishing");
+  Socket.latest.event({ type: "conversation.item.input_audio_transcription.completed", item_id: "earlier", transcript: "Earlier." });
+  assert.equal(f.session.state, "stopped");
 });
