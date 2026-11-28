@@ -16,6 +16,8 @@ const primaryLabel = document.getElementById("primary-label");
 const primaryIcon = document.getElementById("primary-icon");
 const hint = document.getElementById("action-hint");
 const notice = document.getElementById("notice");
+const spokenLanguages = document.getElementById("spoken-languages");
+const languageLegend = document.getElementById("language-legend");
 const panes = [
   { stream: document.getElementById("translated-stream"), display: document.getElementById("target-display"), jump: document.getElementById("jump-latest"), nodes: new Map() },
   { section: document.getElementById("second-pane"), stream: document.getElementById("second-stream"), display: document.getElementById("second-display"), jump: document.getElementById("second-jump-latest"), nodes: new Map() },
@@ -24,6 +26,12 @@ const MAX_TEXT_PER_SESSION = 100000;
 const MAX_ACTIVE_TRANSLATIONS = 3;
 const segments = [];
 const translationQueue = [];
+const spokenColors = new Map();
+const reservedHues = { en: 215, ru: 275, pt: 155 };
+const additionalHues = [25, 48, 335, 190, 85, 5, 305, 115, 238, 63, 350, 180];
+let additionalColorCount = 0;
+let languageNames;
+try { languageNames = new Intl.DisplayNames(["en"], { type: "language" }); } catch { /* Language codes remain readable. */ }
 let activeTranslations = 0;
 let current = null;
 let historyRecord = null;
@@ -58,14 +66,49 @@ function updateNode(node, text, className, container) {
   if (pane) updateJump(pane);
 }
 
+function sourceName(code) {
+  try { return languageNames?.of(code) || code.toUpperCase(); } catch { return code.toUpperCase(); }
+}
+
+function sourceHue(code) {
+  if (spokenColors.has(code)) return spokenColors.get(code);
+  const hue = Object.prototype.hasOwnProperty.call(reservedHues, code) ? reservedHues[code]
+    : additionalColorCount < additionalHues.length ? additionalHues[additionalColorCount++]
+    : (additionalHues[0] + 137.508 * additionalColorCount++) % 360;
+  spokenColors.set(code, hue);
+  const item = document.createElement("li");
+  item.textContent = sourceName(code);
+  item.style.setProperty("--spoken-hue", String(hue));
+  languageLegend.appendChild(item);
+  spokenLanguages.hidden = false;
+  return hue;
+}
+
+function applySourceLanguage(node, segment, text) {
+  const code = segment.sourceLanguage;
+  if (!code) {
+    node.style.removeProperty("--spoken-hue");
+    node.removeAttribute("aria-label");
+    return;
+  }
+  node.className += " spoken-language";
+  node.style.setProperty("--spoken-hue", String(sourceHue(code)));
+  const label = `Spoken language: ${sourceName(code)}`;
+  node.setAttribute("aria-label", `${label}. ${text}`);
+}
+
 function segmentText(segment, language) {
   if (segment.state === "transcribing") return { text: "Transcribing…", className: "message pending-message" };
   if (segment.state === "failed") return { text: "Could not transcribe this part.", className: "gap-note" };
   const result = segment.outputs.get(language);
   if (!result) return { text: "Waiting for translation…", className: "message pending-message" };
   if (result.state === "pending") return { text: "Translating…", className: "message pending-message" };
-  if (result.state === "failed") return { text: `Not translated: ${segment.text}`, className: "gap-note untranslated" };
-  return { text: result.text, className: "message", language };
+  if (result.state === "failed") {
+    const label = result.reason === "translation_invalid" ? "Could not verify translation"
+      : result.reason === "translation_timeout" ? "Translation timed out" : "Translation unavailable";
+    return { text: `${label}: ${segment.text}`, className: "gap-note untranslated" };
+  }
+  return { text: result.numberMismatch ? `Check numbers: ${result.text}` : result.text, className: result.numberMismatch ? "message number-warning" : "message", language };
 }
 
 function paintSegment(pane, segment) {
@@ -74,6 +117,7 @@ function paintSegment(pane, segment) {
   const display = segmentText(segment, pane.language);
   node.lang = display.language || "en";
   updateNode(node, display.text, display.className, pane.stream);
+  applySourceLanguage(node, segment.state === "complete" && !display.className.includes("pending-message") ? segment : {}, display.text);
 }
 
 function appendPaneSegment(pane, segment) {
@@ -121,24 +165,48 @@ function paintResult(segment, language) {
   for (const pane of visiblePanes()) if (pane.language === language) paintSegment(pane, segment);
 }
 
-function translationFailed(job) {
-  job.segment.outputs.set(job.language, { state: "failed" });
+function reconcileSourceLanguage(segment) {
+  const results = [...segment.outputs.values()];
+  if (results.some(result => result.state === "pending")) return;
+  const detected = [...new Set(results.filter(result => result.state === "done").map(result => result.sourceLanguage))];
+  segment.sourceLanguage = detected.length === 1 ? detected[0] : null;
+  updateNode(segment.sourceNode, segment.text, "source-message", source);
+  applySourceLanguage(segment.sourceNode, segment, segment.text);
+  for (const pane of visiblePanes()) paintSegment(pane, segment);
+}
+
+function translationFailed(job, reason = "translation_unavailable") {
+  job.segment.outputs.set(job.language, { state: "failed", reason });
   paintResult(job.segment, job.language);
+  reconcileSourceLanguage(job.segment);
 }
 
 async function translate(job) {
   try {
-    let text;
+    let result;
+    let retried = false;
     try {
-      text = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages);
+      result = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages);
     } catch (error) {
       if (error?.message !== "translation_invalid") throw error;
-      text = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages, true);
+      retried = true;
+      result = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages, true);
     }
-    job.segment.outputs.set(job.language, { state: "done", text });
+    if (result.numberMismatch && !retried) {
+      // Keep the first result visible, clearly marked, while the one permitted retry runs.
+      job.segment.outputs.set(job.language, { state: "done", ...result });
+      paintResult(job.segment, job.language);
+      try {
+        const revised = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages, true);
+        // An inconclusive comparison cannot clear a warning raised by the first result.
+        result = revised.numbersMatched ? revised : { ...revised, numberMismatch: true };
+      } catch { /* Keep the marked result if the retry fails. */ }
+    }
+    job.segment.outputs.set(job.language, { state: "done", ...result });
     paintResult(job.segment, job.language);
-  } catch {
-    translationFailed(job);
+    reconcileSourceLanguage(job.segment);
+  } catch (error) {
+    translationFailed(job, error?.message);
   }
 }
 

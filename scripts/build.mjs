@@ -7,10 +7,17 @@ const files = {
   "/session.js": ["web/session.js", "text/javascript; charset=utf-8"],
   "/translator.js": ["web/translator.js", "text/javascript; charset=utf-8"],
   "/capture-processor.js": ["web/capture-processor.js", "text/javascript; charset=utf-8"],
+  "/icon.svg": ["web/icon.svg", "image/svg+xml"],
+  "/apple-touch-icon.png": ["web/apple-touch-icon.png", "image/png", true],
+  "/apple-touch-icon-precomposed.png": ["web/apple-touch-icon.png", "image/png", true],
+  "/favicon.ico": ["web/favicon.ico", "image/x-icon", true],
 };
 const assets = {};
-for (const [route, [path, type]] of Object.entries(files)) {
-  assets[route] = { type, body: await readFile(path, "utf8") };
+for (const [route, [path, type, binary]] of Object.entries(files)) {
+  const contents = await readFile(path);
+  assets[route] = binary
+    ? { type, encoding: "base64", body: contents.toString("base64") }
+    : { type, body: contents.toString("utf8") };
 }
 const worker = await readFile("worker/index.mjs", "utf8");
 const configuredManifest = process.env.TRANSLATOR_SITES_MANIFEST;

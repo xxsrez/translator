@@ -117,6 +117,20 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   font-size: 16px;
 }
 .settings-note { margin: 9px 0 0; color: #62766a; font-size: 12px; line-height: 1.45; }
+.spoken-languages { margin-top: 18px; }
+.language-legend { display: flex; flex-wrap: wrap; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.language-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: hsl(var(--spoken-hue), 30%, 97%);
+  color: #304b3d;
+  font-size: 12px;
+  font-weight: 650;
+}
+.language-legend li::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: hsl(var(--spoken-hue), 25%, 78%); }
 .original { margin-top: 18px; border-top: 1px solid #e8eee7; }
 .original summary {
   display: flex;
@@ -194,6 +208,15 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.message.spoken-language {
+  margin-right: -6px;
+  margin-left: -6px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: hsl(var(--spoken-hue), 30%, 97.5%);
+}
+.message.number-warning { border-left: 3px solid #bd812e; padding-left: 8px; }
+.original-stream .spoken-language { padding: 2px 5px; border-radius: 5px; background: hsl(var(--spoken-hue), 30%, 97.5%); }
 .empty-message { margin: 0; max-width: 270px; color: #91a298; font-size: 21px; line-height: 1.45; letter-spacing: -.02em; }
 .pending-message { color: #809388; font-size: 16px; font-weight: 500; }
 .startup-veil {

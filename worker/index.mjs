@@ -1,6 +1,9 @@
 const LANGUAGES = new Set(["ru", "en", "pt", "es", "fr", "de", "it", "zh", "ja", "ko", "hi", "id", "vi"]);
 const OPENAI_SESSION_URL = "https://api.openai.com/v1/realtime/client_secrets";
 const MAX_REQUEST_BYTES = 1024;
+const MAX_SESSION_REQUESTS = 6;
+const SESSION_REQUEST_WINDOW_MS = 60_000;
+const SECRET_MAX_REMAINING_MS = 35_000;
 const TRANSCRIPTION_PROMPT = "An in-person multilingual conversation. Speakers may use Russian, Portuguese, English, Finnish or other languages, and can switch or mix languages within a sentence. The transcript preserves each spoken language.";
 
 function response(body, status, contentType) {
@@ -50,16 +53,38 @@ async function readLimited(request) {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-function validSecret(data) {
-  return typeof data?.value === "string" && !!data.value && data.value.length <= 2048 && Number.isFinite(data.expires_at);
+function validSecret(data, currentTime) {
+  return typeof data?.value === "string" && !!data.value && data.value.length <= 2048 &&
+    Number.isInteger(data.expires_at) && data.expires_at * 1000 > currentTime + 1000 &&
+    data.expires_at * 1000 <= currentTime + SECRET_MAX_REMAINING_MS;
 }
 
-export function createWorker(assets, fetcher = globalThis.fetch) {
+async function matchesOwner(identity, expected) {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)));
+  const actual = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  let difference = 0;
+  for (let index = 0; index < actual.length; index++) difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index);
+  return difference === 0;
+}
+
+export function createWorker(assets, fetcher = globalThis.fetch, now = () => Date.now()) {
+  // This is a best-effort guard against accidental bursts within one Worker isolate.
+  // It is not a shared rate limit or a spending cap.
+  let sessionRequests = [];
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
       const identity = request.headers.get("oai-authenticated-user-id");
       if (!identity) return json({ error: "Please sign in to your account." }, 401);
+      const ownerHash = env?.OWNER_ID_SHA256;
+      if (typeof ownerHash !== "string" || !/^[0-9a-f]{64}$/.test(ownerHash)) {
+        return json({ error: "The site owner is not configured." }, 503);
+      }
+      try {
+        if (!await matchesOwner(identity, ownerHash)) return json({ error: "This site is available only to its owner." }, 403);
+      } catch {
+        return json({ error: "Could not verify site access." }, 503);
+      }
 
       if (url.pathname === "/api/session") {
         if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
@@ -76,6 +101,12 @@ export function createWorker(assets, fetcher = globalThis.fetch) {
         if (!env || typeof env.OPENAI_API_KEY !== "string" || !env.OPENAI_API_KEY) {
           return json({ error: "The translation service is not configured." }, 503);
         }
+        const time = now();
+        sessionRequests = sessionRequests.filter(started => time - started < SESSION_REQUEST_WINDOW_MS);
+        if (sessionRequests.length >= MAX_SESSION_REQUESTS) {
+          return json({ error: "Too many starts in a short time. Wait a minute and try again." }, 429);
+        }
+        sessionRequests.push(time);
         const configs = [
           {
             type: "transcription",
@@ -99,7 +130,7 @@ export function createWorker(assets, fetcher = globalThis.fetch) {
             return json({ error: limited ? "The OpenAI limit has been reached or the service is busy. Try again later." : "Could not start an OpenAI session. Check API access and project settings." }, limited ? 429 : 502);
           }
           const [audio, text] = await Promise.all(results.map(result => result.json()));
-          if (!validSecret(audio) || !validSecret(text)) return json({ error: "The service returned an invalid response." }, 502);
+          if (!validSecret(audio, now()) || !validSecret(text, now())) return json({ error: "The service returned an invalid response." }, 502);
           return json({ value: audio.value, expires_at: audio.expires_at, translation_value: text.value, translation_expires_at: text.expires_at });
         } catch {
           return json({ error: "Could not reach OpenAI. Check your connection and try again." }, 502);
@@ -109,7 +140,8 @@ export function createWorker(assets, fetcher = globalThis.fetch) {
       if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "Method not allowed." }, 405);
       const asset = assets[url.pathname];
       if (!asset) return response("Not found", 404, "text/plain; charset=utf-8");
-      return response(request.method === "HEAD" ? null : asset.body, 200, asset.type);
+      const body = asset.encoding === "base64" ? Uint8Array.from(atob(asset.body), char => char.charCodeAt(0)) : asset.body;
+      return response(request.method === "HEAD" ? null : body, 200, asset.type);
     },
   };
 }

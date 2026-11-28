@@ -6,6 +6,8 @@
   <meta name="color-scheme" content="light">
   <meta name="description" content="A personal translator for multilingual conversations">
   <title>Translator</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -59,12 +61,17 @@
             <option value="vi">Vietnamese</option>
           </select>
           <p class="settings-note">Spoken languages are detected automatically. Pause to change translation languages.</p>
+          <div class="spoken-languages" id="spoken-languages" hidden>
+            <p class="settings-label">Colors by spoken language</p>
+            <ul class="language-legend" id="language-legend"></ul>
+            <p class="settings-note">Mixed or uncertain speech may remain uncolored.</p>
+          </div>
           <details class="original" id="original">
             <summary>Original transcript</summary>
-            <p class="settings-note">The transcript may contain mistakes.</p>
+            <p class="settings-note">The transcript and translations may contain mistakes.</p>
             <div class="original-stream" id="source-stream" tabindex="0" aria-label="Original transcript"><p class="empty-source" id="source-empty">The original transcript will appear here.</p></div>
           </details>
-          <p class="settings-note privacy-note">Audio is sent to OpenAI. Text stays on this page until you reload or close it.</p>
+          <p class="settings-note privacy-note">Audio and its transcript are sent to OpenAI. This page keeps the conversation until you reload or close it.</p>
         </div>
       </details>
     </header>
