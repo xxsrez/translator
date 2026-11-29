@@ -59,14 +59,6 @@ function validSecret(data, currentTime) {
     data.expires_at * 1000 <= currentTime + SECRET_MAX_REMAINING_MS;
 }
 
-async function matchesOwner(identity, expected) {
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)));
-  const actual = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
-  let difference = 0;
-  for (let index = 0; index < actual.length; index++) difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index);
-  return difference === 0;
-}
-
 export function createWorker(assets, fetcher = globalThis.fetch, now = () => Date.now()) {
   // This is a best-effort guard against accidental bursts within one Worker isolate.
   // It is not a shared rate limit or a spending cap.
@@ -76,15 +68,6 @@ export function createWorker(assets, fetcher = globalThis.fetch, now = () => Dat
       const url = new URL(request.url);
       const identity = request.headers.get("oai-authenticated-user-id");
       if (!identity) return json({ error: "Please sign in to your account." }, 401);
-      const ownerHash = env?.OWNER_ID_SHA256;
-      if (typeof ownerHash !== "string" || !/^[0-9a-f]{64}$/.test(ownerHash)) {
-        return json({ error: "The site owner is not configured." }, 503);
-      }
-      try {
-        if (!await matchesOwner(identity, ownerHash)) return json({ error: "This site is available only to its owner." }, 403);
-      } catch {
-        return json({ error: "Could not verify site access." }, 503);
-      }
 
       if (url.pathname === "/api/session") {
         if (request.method !== "POST") return json({ error: "Method not allowed." }, 405);
