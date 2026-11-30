@@ -44,6 +44,7 @@ let activeTranslations = 0;
 let current = null;
 let historyRecord = null;
 let wakeLock = null;
+let wakeLockPending = false;
 let lastStoredValue = null;
 let storageConflict = false;
 let unreadableStorage = false;
@@ -65,7 +66,8 @@ function showExportFeedback(text) {
 }
 
 function updateControls() {
-  clearButton.disabled = storageConflict || (!segments.length && !unreadableStorage && !clearNeedsRetry);
+  const capturing = ["buffering", "active", "finishing"].includes(session.state) && session.captureReady;
+  clearButton.disabled = storageConflict || (!segments.length && !unreadableStorage && !clearNeedsRetry && !capturing);
   const hasText = segments.some(segment => segment.state === "complete" && segment.text);
   for (const pane of panes) {
     pane.copy.disabled = !hasText;
@@ -86,7 +88,7 @@ function conflictDetected() {
   if (storageConflict) return;
   storageConflict = true;
   showStorageWarning("This conversation changed in another tab. Changes here are not being saved. Copy any unsaved text, then reload.");
-  if (["requesting", "connecting", "active", "finishing"].includes(session.state)) session.stop();
+  if (["requesting", "connecting", "buffering", "active", "finishing"].includes(session.state)) session.stop();
   primary.disabled = true;
   target.disabled = true;
   second.disabled = true;
@@ -231,6 +233,15 @@ function renderPane(pane, language, label) {
 }
 
 function visiblePanes() { return second.value ? panes : panes.slice(0, 1); }
+
+function updateEmptyMessages(state) {
+  const text = ["buffering", "active"].includes(state) ? "Listening for speech…"
+    : state === "finishing" ? "Processing captured speech…" : "Start translating to see the conversation here.";
+  for (const pane of visiblePanes()) {
+    const empty = pane.stream.querySelector(".empty-message");
+    if (empty) empty.textContent = text;
+  }
+}
 
 function refreshLanguages(backfill = true) {
   if (second.value === target.value) second.value = "";
@@ -460,6 +471,7 @@ function onSegment(event) {
   current.textLength += event.transcript.length;
   updateNode(segment.sourceNode, segment.text, "source-message", source);
   translationLabel.textContent = "Translating";
+  for (const pane of visiblePanes()) paintSegment(pane, segment);
   for (const language of current.languages) enqueueTranslation(current, segment, language);
   updateControls();
   saveConversation();
@@ -467,13 +479,26 @@ function onSegment(event) {
 }
 
 async function requestWakeLock() {
-  if (!navigator.wakeLock?.request) return;
+  if (!navigator.wakeLock?.request || wakeLock || wakeLockPending) return;
   const generation = session.generation;
+  wakeLockPending = true;
   try {
     const lock = await navigator.wakeLock.request("screen");
-    if (session.state !== "active" || session.generation !== generation) await lock.release();
+    if (!["buffering", "active"].includes(session.state) || session.generation !== generation) await lock.release();
     else wakeLock = lock;
   } catch { /* Keeping the screen awake is optional. */ }
+  finally { wakeLockPending = false; }
+}
+
+function translatorReady(translator) {
+  if (!current || current.discardEvents) return;
+  current.translator = translator;
+  for (const segment of segments) {
+    for (const language of current.languages) {
+      if (segment.outputs.get(language)?.state === "failed") segment.outputs.delete(language);
+      enqueueTranslation(current, segment, language, true);
+    }
+  }
 }
 
 function errorText(reason) {
@@ -496,7 +521,7 @@ function errorText(reason) {
 function onState(state, reason, detail = {}) {
   app.dataset.state = state;
   if (state !== "active") app.dataset.microphoneMuted = "false";
-  const busy = ["requesting", "connecting", "active", "finishing"].includes(state);
+  const busy = ["requesting", "connecting", "buffering", "active", "finishing"].includes(state);
   target.disabled = busy || storageConflict;
   second.disabled = busy || storageConflict;
   primary.disabled = state === "finishing" || storageConflict;
@@ -514,34 +539,42 @@ function onState(state, reason, detail = {}) {
     statusTitle.textContent = "Connecting";
     statusDescription.textContent = "Please wait before speaking";
     hint.textContent = "Translation will start when the connection is ready.";
+  } else if (state === "buffering") {
+    setButton("Pause", true);
+    statusTitle.textContent = "Speak now";
+    statusDescription.textContent = "Microphone on · Connecting";
+    translationLabel.textContent = "Listening while connecting";
+    hint.textContent = "You can speak. Translation is still connecting.";
+    void requestWakeLock();
   } else if (state === "active") {
-    current.translator = session.textTranslator;
     setButton("Pause", true);
     statusTitle.textContent = "Translating";
     statusDescription.textContent = "Microphone on";
     translationLabel.textContent = "Listening";
     hint.textContent = "For cost control, listening pauses after 20 minutes.";
-    for (const segment of segments) {
-      for (const language of current.languages) {
-        if (segment.outputs.get(language)?.state === "failed") segment.outputs.delete(language);
-        enqueueTranslation(current, segment, language, true);
-      }
-    }
     void requestWakeLock();
   } else if (state === "finishing") {
     setButton("Finishing…", true);
     statusTitle.textContent = "Finishing translation";
     statusDescription.textContent = "Microphone off";
+    translationLabel.textContent = "Finishing translation";
     hint.textContent = "Processing speech captured before the pause.";
+    if (reason === "buffer_limit") showNotice("The connection is slow. Listening paused while captured speech is processed.");
   } else if (state === "stopped" || state === "error") {
     if (current) current.error = state === "error";
     let message = state === "error" ? errorText(reason) : "";
     if (state === "stopped" && reason === "hidden") message = "The page went into the background; some speech may be missing.";
     else if (state === "stopped" && reason === "limit") message = "Listening paused after 20 minutes. Resume when you are ready.";
     else if (state === "stopped" && reason === "text_limit") message = "The current listening period reached its text limit. Resume when you are ready.";
+    else if (state === "stopped" && reason === "buffer_limit") message = "Listening paused because the connection was too slow. Resume when you are ready.";
     else if (state === "stopped" && reason === "microphone_muted") message = "The system paused the microphone; some speech may be missing.";
     else if (state === "stopped" && ["microphone_ended", "audio_interrupted"].includes(reason)) message = errorText(reason);
-    if (detail.tailIncomplete) message = [message, "The end of the recording could not be fully processed."].filter(Boolean).join(" ");
+    if (detail.tailIncomplete) message = [message, "Some captured speech could not be fully processed."].filter(Boolean).join(" ");
+    if (current && !current.translator && !current.discardEvents && (state === "error" || detail.tailIncomplete)) {
+      for (const segment of segments) for (const language of current.languages) {
+        if (segment.state === "complete" && !segment.outputs.has(language)) translationFailed({ segment, language });
+      }
+    }
     showNotice(message);
     if (current?.pendingJobs) {
       app.dataset.state = "finishing";
@@ -555,6 +588,8 @@ function onState(state, reason, detail = {}) {
     if (current) finishTranslations(current, reason === "hidden" || reason === "offline" || reason === "translation_connection");
     else showPaused(null);
   }
+  updateEmptyMessages(state);
+  updateControls();
 }
 
 const session = new TranslationSession({
@@ -565,6 +600,7 @@ const session = new TranslationSession({
   fetcher: globalThis.fetch.bind(globalThis),
   onState,
   onSegment,
+  onTranslatorReady: translatorReady,
   onNotice: reason => {
     if (reason === "microphone_muted") {
       app.dataset.microphoneMuted = "true";
@@ -685,9 +721,9 @@ function clearConversation() {
     else { pane.stream.replaceChildren(); pane.nodes.clear(); }
   }
   if (oldHistory) cancelTranslations(oldHistory);
-  if (["requesting", "connecting", "active", "finishing"].includes(session.state)) session.stop();
+  if (["requesting", "connecting", "buffering", "active", "finishing"].includes(session.state)) session.stop("clear");
   if (current) cancelTranslations(current);
-  if (!["requesting", "connecting", "active", "finishing"].includes(session.state)) showPaused(current);
+  if (!["requesting", "connecting", "buffering", "active", "finishing"].includes(session.state)) showPaused(current);
   unreadableStorage = false;
   clearNeedsRetry = true;
   saveConversation();
@@ -699,7 +735,7 @@ function clearConversation() {
 primary.addEventListener("click", () => {
   settings.open = false;
   if (historyRecord || storageConflict) return;
-  if (["requesting", "connecting", "active", "finishing"].includes(session.state)) {
+  if (["requesting", "connecting", "buffering", "active", "finishing"].includes(session.state)) {
     session.stop();
     return;
   }
@@ -721,7 +757,7 @@ target.addEventListener("change", () => { refreshLanguages(); saveConversation()
 second.addEventListener("change", () => { refreshLanguages(); saveConversation(); });
 original.addEventListener("toggle", () => { if (original.open) source.scrollTop = source.scrollHeight; saveViewSoon(); });
 clearButton.addEventListener("click", () => {
-  const busy = !!historyRecord || ["requesting", "connecting", "active", "finishing"].includes(session.state);
+  const busy = !!historyRecord || ["requesting", "connecting", "buffering", "active", "finishing"].includes(session.state);
   clearDescription.textContent = busy
     ? "Stops listening and removes the original transcript and all translations, including unfinished parts, from this browser. This cannot be undone."
     : "Removes the original transcript and all translations saved in this browser. This cannot be undone.";

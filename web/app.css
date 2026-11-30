@@ -72,7 +72,7 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   border-radius: 50%;
   background: #a0b1a7;
 }
-.app[data-state="active"] .status-dot { background: #238560; box-shadow: 0 0 0 4px #dceee3; }
+.app[data-state="active"] .status-dot, .app[data-state="buffering"] .status-dot { background: #238560; box-shadow: 0 0 0 4px #dceee3; }
 .app[data-microphone-muted="true"] .status-dot { background: #c58a26; box-shadow: 0 0 0 4px #f9edcf; }
 .app[data-state="requesting"] .status-dot, .app[data-state="connecting"] .status-dot, .app[data-state="finishing"] .status-dot { background: #c58a26; }
 .app[data-state="error"] .status-dot { background: #b24f46; }
@@ -316,10 +316,10 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   letter-spacing: -.01em;
 }
 .primary:hover:not(:disabled) { background: #183f35; }
-.app[data-state="requesting"] .primary, .app[data-state="connecting"] .primary, .app[data-state="active"] .primary {
+.app[data-state="requesting"] .primary, .app[data-state="connecting"] .primary, .app[data-state="buffering"] .primary, .app[data-state="active"] .primary {
   background: #854d43;
 }
-.app[data-state="requesting"] .primary:hover, .app[data-state="connecting"] .primary:hover, .app[data-state="active"] .primary:hover {
+.app[data-state="requesting"] .primary:hover, .app[data-state="connecting"] .primary:hover, .app[data-state="buffering"] .primary:hover, .app[data-state="active"] .primary:hover {
   background: #714038;
 }
 @media (min-width: 720px) {

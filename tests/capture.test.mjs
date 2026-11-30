@@ -52,3 +52,25 @@ test("flush seals a partial capture and reports the final packet exactly once", 
   processor.port.onmessage({ data: { type: "flush" } });
   assert.equal(messages.filter(item => item.type === "audio").length, 1);
 });
+
+test("worklet bounds unacknowledged packets and reports overflow", () => {
+  const processor = makeProcessor(24000);
+  const packet = new Float32Array(4800).fill(0.25);
+  for (let i = 0; i < 25; i++) assert.equal(processor.process([[packet]]), true);
+  assert.equal(processor.process([[packet]]), false);
+  assert.equal(processor.port.messages.filter(item => item.type === "audio").length, 25);
+  assert.equal(processor.port.messages.at(-1).type, "overflow");
+  assert.equal(processor.port.messages.at(-1).packets, 25);
+  assert.equal(processor.process([[packet]]), false);
+});
+
+test("acknowledgements allow capture to continue beyond the in-flight limit", () => {
+  const processor = makeProcessor(24000);
+  const packet = new Float32Array(4800).fill(0.25);
+  for (let i = 0; i < 60; i++) {
+    assert.equal(processor.process([[packet]]), true);
+    processor.port.onmessage({ data: { type: "ack" } });
+  }
+  assert.equal(processor.port.messages.filter(item => item.type === "audio").length, 60);
+  assert.equal(processor.port.messages.some(item => item.type === "overflow"), false);
+});

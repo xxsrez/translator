@@ -10,8 +10,11 @@ class CaptureProcessor extends AudioWorkletProcessor {
     this.sealed = false;
     this.packets = 0;
     this.emittedSamples = 0;
+    this.inFlightPackets = 0;
     this.port.onmessage = event => {
-      if (event.data?.type === "flush") {
+      if (event.data?.type === "ack") {
+        this.inFlightPackets = Math.max(0, this.inFlightPackets - 1);
+      } else if (event.data?.type === "flush") {
         if (!this.sealed) {
           this.sealed = true;
           // Preserve a final fractional resampling interval, at most one output sample.
@@ -31,11 +34,20 @@ class CaptureProcessor extends AudioWorkletProcessor {
 
   emitSamples() {
     if (!this.samples.length) return;
+    // The main thread must acknowledge each transferred packet. Bound the
+    // MessagePort queue as well as the sender's own audio queue.
+    if (this.inFlightPackets >= 25) {
+      this.sealed = true;
+      this.samples = [];
+      this.port.postMessage({ type: "overflow", packets: this.packets, samples: this.emittedSamples });
+      return;
+    }
     const buffer = new ArrayBuffer(this.samples.length * 2);
     const view = new DataView(buffer);
     for (let i = 0; i < this.samples.length; i++) view.setInt16(i * 2, this.samples[i], true);
     this.emittedSamples += this.samples.length;
     this.packets++;
+    this.inFlightPackets++;
     this.samples = [];
     this.port.postMessage({ type: "audio", buffer }, [buffer]);
   }
@@ -55,7 +67,10 @@ class CaptureProcessor extends AudioWorkletProcessor {
         while (this.phase >= sampleRate) {
           this.samples.push(sample);
           this.phase -= sampleRate;
-          if (this.samples.length >= 4800) this.emitSamples();
+          if (this.samples.length >= 4800) {
+            this.emitSamples();
+            if (this.sealed) return false;
+          }
         }
         this.sum = 0;
         this.count = 0;
