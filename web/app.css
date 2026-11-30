@@ -76,6 +76,9 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
 .app[data-microphone-muted="true"] .status-dot { background: #c58a26; box-shadow: 0 0 0 4px #f9edcf; }
 .app[data-state="requesting"] .status-dot, .app[data-state="connecting"] .status-dot, .app[data-state="finishing"] .status-dot { background: #c58a26; }
 .app[data-state="error"] .status-dot { background: #b24f46; }
+.topbar-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.clear-conversation { display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 14px; background: transparent; color: #98534b; }
+.clear-conversation:hover:not(:disabled) { background: #f5e9e5; color: #702f29; }
 .settings { position: relative; flex: none; }
 .settings-toggle {
   display: grid;
@@ -182,14 +185,18 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   display: flex;
   flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 18px 19px 0;
+  gap: 8px;
+  min-height: 54px;
+  padding: 6px 11px 0 19px;
   color: #73867a;
   font-size: 12px;
   font-weight: 650;
 }
 .card-heading h1, .card-heading h2 { margin: 0; color: #647a6c; font-size: 12px; font-weight: 750; letter-spacing: .07em; text-transform: uppercase; }
+.card-language { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-actions { display: flex; flex: none; }
+.icon-button { display: grid; width: 44px; height: 44px; padding: 0; place-items: center; border: 0; border-radius: 12px; background: transparent; color: #547666; }
+.icon-button:hover:not(:disabled) { background: #eef4ed; }
 .stream {
   flex: 1 1 auto;
   min-height: 0;
@@ -283,6 +290,14 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .65; }
   font-size: 13px;
   line-height: 1.4;
 }
+.export-feedback { flex: none; margin: 5px 2px 0; color: #3f6854; font-size: 12px; }
+.confirm-dialog { width: min(360px, calc(100vw - 32px)); padding: 22px; border: 1px solid #e0e8df; border-radius: 20px; background: #fff; color: #203a2f; box-shadow: 0 14px 42px rgba(28, 53, 39, .2); }
+.confirm-dialog::backdrop { background: rgba(20, 42, 31, .42); }
+.confirm-dialog h2 { margin: 0; font-size: 19px; }
+.confirm-dialog p { margin: 12px 0 20px; color: #536b5e; font-size: 14px; line-height: 1.45; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+.dialog-actions button { min-height: 44px; padding: 9px 13px; border: 0; border-radius: 11px; background: #edf3ed; color: #294d3b; font-weight: 700; }
+.dialog-actions .destructive { background: #854d43; color: #fff; }
 .action-area { flex: none; padding-top: 10px; }
 .primary {
   display: flex;

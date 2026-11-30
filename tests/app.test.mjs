@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { STORAGE_KEY } from "../web/conversation.js";
 
 class Events {
   constructor() { this.listeners = {}; }
@@ -17,6 +18,8 @@ class Element extends Events {
   set innerHTML(value) { this._html = value; }
   setAttribute(name, value) { (this.attributes ||= {})[name] = value; }
   removeAttribute(name) { if (this.attributes) delete this.attributes[name]; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   replaceChildren(...nodes) { this.children = []; this._text = ""; for (const node of nodes) this.appendChild(node); }
   appendChild(node) { node.parent = this; this.children.push(node); return node; }
   remove() { this.removed = true; if (this.parent) this.parent.children = this.parent.children.filter(item => item !== this); }
@@ -52,7 +55,7 @@ class Socket extends Events {
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test("one conversation survives pause, gains a second language, and drains both queues", async () => {
-  const ids = ["target-language", "second-language", "target-display", "second-display", "second-pane", "settings", "original", "jump-latest", "second-jump-latest", "translated-stream", "second-stream", "source-stream", "status-title", "status-description", "translation-label", "startup-message", "primary-action", "primary-label", "primary-icon", "action-hint", "notice", "source-empty", "spoken-languages", "language-legend"];
+  const ids = ["target-language", "second-language", "target-display", "second-display", "second-pane", "settings", "original", "jump-latest", "second-jump-latest", "translated-stream", "second-stream", "source-stream", "status-title", "status-description", "translation-label", "startup-message", "primary-action", "primary-label", "primary-icon", "action-hint", "notice", "source-empty", "spoken-languages", "language-legend", "storage-warning", "export-feedback", "clear-conversation", "clear-dialog", "clear-dialog-description", "confirm-clear", "cancel-clear", "copy-translation", "share-translation", "second-copy", "second-share"];
   const nodes = Object.fromEntries(ids.map(id => [id, new Element(id)]));
   const app = new Element("app");
   nodes["target-language"].options = [{ value: "ru", textContent: "Russian" }, { value: "pt", textContent: "Portuguese" }];
@@ -70,8 +73,14 @@ test("one conversation survives pause, gains a second language, and drains both 
   };
   const tracks = [];
   const globalEvents = new Events();
+  const saved = new Map();
+  let writeDenied = false;
+  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { if (writeDenied) throw new Error("quota"); saved.set(key, value); } };
+  const copies = [];
+  const shares = [];
   Object.defineProperty(globalThis, "document", { configurable: true, value: document });
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: async () => {
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async text => copies.push(text) }, share: async data => shares.push(data), mediaDevices: { getUserMedia: async () => {
     const track = new Track(); tracks.push(track);
     return { getTracks: () => [track], getAudioTracks: () => [track] };
   } } } });
@@ -162,6 +171,9 @@ test("one conversation survives pause, gains a second language, and drains both 
   answer(next.textSocket, 2, [{ source: "Bom dia.", keep: true, translation: "" }]);
   await tick();
   assert.equal(nodes["second-stream"].children[1].style.values["--spoken-hue"], undefined, "wait for both target results before choosing a language");
+  const partiallySaved = JSON.parse(saved.get(STORAGE_KEY)).segments.at(-1);
+  assert.equal(new Map(partiallySaved.outputs).get("pt").text, "Bom dia.", "save each completed translation even while another is pending");
+  assert.equal(new Map(partiallySaved.outputs).get("ru").state, "pending");
   answer(next.textSocket, 1, [{ source: "Bom dia.", keep: false, translation: "Добрый день." }]);
   await tick();
   assert.deepEqual(nodes["translated-stream"].children.map(node => node.textContent), ["Привет.", "Добрый день."]);
@@ -240,4 +252,91 @@ test("one conversation survives pause, gains a second language, and drains both 
   assert.equal(nodes["translated-stream"].children.at(-1).textContent, "Check numbers: Цена — два евро.");
   assert.equal(nodes["second-stream"].children.at(-1).textContent, "O custo é 200 euros.");
   pause(last);
+
+  nodes["copy-translation"].emit("click");
+  nodes["second-copy"].emit("click");
+  nodes["second-share"].emit("click");
+  await tick();
+  assert.match(copies[0], /Привет\./);
+  assert.match(copies[0], /Could not verify translation: Bad case\./);
+  assert.match(copies[0], /Check numbers: Цена — два евро\./);
+  assert.doesNotMatch(copies[0], /O custo é/);
+  assert.match(copies[1], /O custo é 200 euros\./);
+  assert.doesNotMatch(copies[1], /Цена/);
+  assert.deepEqual(shares, [{ text: copies[1] }]);
+  assert.doesNotMatch(saved.get(STORAGE_KEY), /text-temporary|temporary/);
+
+  const interrupted = JSON.parse(saved.get(STORAGE_KEY));
+  interrupted.segments.push({ state: "complete", text: "Unfinished speech.", languages: ["en"], outputs: [["ru", { state: "pending" }], ["pt", { state: "pending" }]] });
+  interrupted.segments.push({ state: "transcribing", text: "", languages: [], outputs: [] });
+  saved.set(STORAGE_KEY, JSON.stringify(interrupted));
+
+  // A new page restores both languages and all text without starting the microphone.
+  const restoredNodes = Object.fromEntries(ids.map(id => [id, new Element(id)]));
+  const restoredApp = new Element("app");
+  restoredNodes["target-language"].options = nodes["target-language"].options;
+  restoredNodes["second-language"].options = nodes["second-language"].options;
+  restoredNodes["target-language"].value = "ru";
+  restoredNodes["second-language"].value = "";
+  for (const id of ["target-language", "second-language"]) {
+    Object.defineProperty(restoredNodes[id], "selectedOptions", { get() { return this.options.filter(option => option.value === this.value); } });
+  }
+  restoredNodes["source-stream"].appendChild(restoredNodes["source-empty"]);
+  const restoredDocumentEvents = new Events();
+  const restoredEvents = new Events();
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    hidden: false, querySelector: () => restoredApp, getElementById: id => restoredNodes[id]?.removed ? null : restoredNodes[id],
+    createElement: () => new Element(), addEventListener: restoredDocumentEvents.addEventListener.bind(restoredDocumentEvents),
+  } });
+  Object.defineProperty(globalThis, "addEventListener", { configurable: true, value: restoredEvents.addEventListener.bind(restoredEvents) });
+  await import("../web/app.js?restored");
+  assert.equal(restoredNodes["second-language"].value, "pt");
+  assert.equal(restoredNodes["second-pane"].hidden, false);
+  assert.match(restoredNodes["translated-stream"].textContent, /Цена — два евро/);
+  assert.match(restoredNodes["second-stream"].textContent, /O custo é 200 euros/);
+  assert.match(restoredNodes["translated-stream"].textContent, /Translation interrupted: Unfinished speech/);
+  assert.match(restoredNodes["source-stream"].textContent, /Transcription was interrupted/);
+  assert.equal(restoredNodes["primary-label"].textContent, "Resume translation");
+  assert.equal(tracks.length, 3, "reload must not start the microphone");
+
+  // Clear during an active translation stops capture and invalidates late results.
+  restoredNodes["primary-action"].emit("click");
+  await tick();
+  const pendingText = Socket.latest;
+  pendingText.open();
+  pendingText.event({ type: "session.created" });
+  await tick();
+  const pendingAudio = Socket.latest;
+  pendingAudio.open();
+  pendingAudio.event({ type: "session.updated" });
+  Capture.latest.ready();
+  speech(pendingAudio, "late", null, "Late speech.", ["en"]);
+  restoredNodes["clear-conversation"].emit("click");
+  assert.equal(restoredNodes["confirm-clear"].textContent, "Stop and clear");
+  writeDenied = true;
+  restoredNodes["confirm-clear"].emit("click");
+  assert.equal(tracks.at(-1).stopped, true);
+  answer(pendingText, 1, [{ source: "Late speech.", keep: false, translation: "Поздняя речь." }]);
+  await tick();
+  assert.doesNotMatch(restoredNodes["translated-stream"].textContent, /Late speech|Поздняя речь|Привет/);
+  assert.doesNotMatch(restoredNodes["source-stream"].textContent, /Late speech|Привет/);
+  assert.notEqual(JSON.parse(saved.get(STORAGE_KEY)).segments.length, 0);
+  assert.match(restoredNodes["storage-warning"].textContent, /saved conversation could not be removed/);
+  assert.equal(restoredNodes["clear-conversation"].disabled, false);
+  Capture.latest.flushed();
+  pendingAudio.event({ type: "session.updated", session: { audio: { input: { turn_detection: null } } } });
+  const eventId = pendingAudio.sent.at(-1).event_id;
+  pendingAudio.event({ type: "error", error: { code: "input_audio_buffer_commit_empty", event_id: eventId } });
+  await tick();
+  assert.equal(restoredNodes["primary-label"].textContent, "Start translating");
+  writeDenied = false;
+  restoredNodes["clear-conversation"].emit("click");
+  restoredNodes["confirm-clear"].emit("click");
+  assert.equal(JSON.parse(saved.get(STORAGE_KEY)).segments.length, 0);
+  assert.equal(JSON.parse(saved.get(STORAGE_KEY)).second, "pt");
+
+  saved.set(STORAGE_KEY, "changed by another tab");
+  restoredEvents.emit("storage", { key: STORAGE_KEY, newValue: "changed by another tab" });
+  assert.equal(restoredNodes["primary-action"].disabled, true);
+  assert.match(restoredNodes["storage-warning"].textContent, /another tab/);
 });

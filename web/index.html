@@ -21,6 +21,8 @@
         <span id="status-description">Microphone off</span>
       </div>
 
+      <div class="topbar-actions">
+      <button class="clear-conversation" id="clear-conversation" type="button" aria-label="Clear conversation" title="Clear conversation" disabled><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg></button>
       <details class="settings" id="settings">
         <summary class="settings-toggle" aria-label="Languages and transcript" title="Languages and transcript">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
@@ -71,23 +73,31 @@
             <p class="settings-note">The transcript and translations may contain mistakes.</p>
             <div class="original-stream" id="source-stream" tabindex="0" aria-label="Original transcript"><p class="empty-source" id="source-empty">The original transcript will appear here.</p></div>
           </details>
-          <p class="settings-note privacy-note">Audio and its transcript are sent to OpenAI. This page keeps the conversation until you reload or close it.</p>
+          <p class="settings-note privacy-note">Audio and its transcript are sent to OpenAI. Text and language settings are saved in this browser until you clear them. Audio is not saved.</p>
         </div>
       </details>
+      </div>
     </header>
 
     <div class="translation-panes" id="translation-panes">
       <section class="translation-card" aria-labelledby="translation-heading">
         <div class="card-heading">
           <h1 id="translation-heading">Translation</h1>
-          <span id="target-display">Russian</span>
+          <span class="card-language" id="target-display">Russian</span>
           <span class="sr-only" id="translation-label">Ready to start</span>
+          <div class="card-actions">
+            <button class="icon-button" id="copy-translation" type="button" aria-label="Copy Russian translation" title="Copy translation" disabled><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="7" width="11" height="13" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button>
+            <button class="icon-button" id="share-translation" type="button" aria-label="Share Russian translation" title="Share translation" disabled hidden><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg></button>
+          </div>
         </div>
         <div class="stream" id="translated-stream" tabindex="0" aria-label="Translation in Russian"><p class="empty-message" id="translated-empty">Start translating to see the conversation here.</p></div>
         <button class="jump-latest" id="jump-latest" type="button" hidden>Latest ↓</button>
       </section>
       <section class="translation-card" id="second-pane" aria-labelledby="second-heading" hidden>
-        <div class="card-heading"><h2 id="second-heading">Translation</h2><span id="second-display"></span></div>
+        <div class="card-heading"><h2 id="second-heading">Translation</h2><span class="card-language" id="second-display"></span><div class="card-actions">
+          <button class="icon-button" id="second-copy" type="button" aria-label="Copy second translation" title="Copy translation" disabled><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="7" width="11" height="13" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1"/></svg></button>
+          <button class="icon-button" id="second-share" type="button" aria-label="Share second translation" title="Share translation" disabled hidden><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg></button>
+        </div></div>
         <div class="stream" id="second-stream" tabindex="0" aria-label="Second translation"></div>
         <button class="jump-latest" id="second-jump-latest" type="button" hidden>Latest ↓</button>
       </section>
@@ -97,6 +107,8 @@
     </div>
 
     <p class="notice" id="notice" role="status" hidden></p>
+    <p class="notice" id="storage-warning" role="status" hidden></p>
+    <p class="export-feedback" id="export-feedback" role="status" hidden></p>
     <div class="action-area">
       <button class="primary" id="primary-action" type="button" disabled>
         <svg id="primary-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 6 9 6-9 6V6Z" fill="currentColor"/></svg>
@@ -104,6 +116,11 @@
       </button>
       <p class="sr-only" id="action-hint">The microphone starts when you press the button.</p>
     </div>
+    <dialog class="confirm-dialog" id="clear-dialog" aria-labelledby="clear-dialog-title" aria-describedby="clear-dialog-description">
+      <h2 id="clear-dialog-title">Clear conversation?</h2>
+      <p id="clear-dialog-description">Removes the original transcript and all translations saved in this browser. This cannot be undone.</p>
+      <div class="dialog-actions"><button id="cancel-clear" type="button" autofocus>Cancel</button><button class="destructive" id="confirm-clear" type="button">Clear conversation</button></div>
+    </dialog>
     <noscript><p class="notice">JavaScript is required for translation.</p></noscript>
   </main>
 </body>

@@ -1,5 +1,6 @@
 import { TranslationSession } from "./session.js";
 import { RealtimeTextTranslator } from "./translator.js";
+import { STORAGE_KEY, encodeConversation, decodeConversation } from "./conversation.js";
 
 const app = document.querySelector(".app");
 const target = document.getElementById("target-language");
@@ -18,9 +19,16 @@ const hint = document.getElementById("action-hint");
 const notice = document.getElementById("notice");
 const spokenLanguages = document.getElementById("spoken-languages");
 const languageLegend = document.getElementById("language-legend");
+const storageWarning = document.getElementById("storage-warning");
+const exportFeedback = document.getElementById("export-feedback");
+const clearButton = document.getElementById("clear-conversation");
+const clearDialog = document.getElementById("clear-dialog");
+const clearDescription = document.getElementById("clear-dialog-description");
+const clearConfirm = document.getElementById("confirm-clear");
+const clearCancel = document.getElementById("cancel-clear");
 const panes = [
-  { stream: document.getElementById("translated-stream"), display: document.getElementById("target-display"), jump: document.getElementById("jump-latest"), nodes: new Map() },
-  { section: document.getElementById("second-pane"), stream: document.getElementById("second-stream"), display: document.getElementById("second-display"), jump: document.getElementById("second-jump-latest"), nodes: new Map() },
+  { stream: document.getElementById("translated-stream"), display: document.getElementById("target-display"), jump: document.getElementById("jump-latest"), copy: document.getElementById("copy-translation"), share: document.getElementById("share-translation"), nodes: new Map() },
+  { section: document.getElementById("second-pane"), stream: document.getElementById("second-stream"), display: document.getElementById("second-display"), jump: document.getElementById("second-jump-latest"), copy: document.getElementById("second-copy"), share: document.getElementById("second-share"), nodes: new Map() },
 ];
 const MAX_TEXT_PER_SESSION = 100000;
 const MAX_ACTIVE_TRANSLATIONS = 3;
@@ -36,6 +44,77 @@ let activeTranslations = 0;
 let current = null;
 let historyRecord = null;
 let wakeLock = null;
+let lastStoredValue = null;
+let storageConflict = false;
+let unreadableStorage = false;
+let clearNeedsRetry = false;
+let feedbackTimer;
+let viewSaveTimer;
+let sharing = false;
+
+function showStorageWarning(text) {
+  storageWarning.textContent = text;
+  storageWarning.hidden = !text;
+}
+
+function showExportFeedback(text) {
+  clearTimeout(feedbackTimer);
+  exportFeedback.textContent = text;
+  exportFeedback.hidden = !text;
+  if (text) feedbackTimer = setTimeout(() => { exportFeedback.hidden = true; }, 3500);
+}
+
+function updateControls() {
+  clearButton.disabled = storageConflict || (!segments.length && !unreadableStorage && !clearNeedsRetry);
+  const hasText = segments.some(segment => segment.state === "complete" && segment.text);
+  for (const pane of panes) {
+    pane.copy.disabled = !hasText;
+    pane.share.disabled = !hasText || sharing;
+    pane.share.hidden = typeof navigator.share !== "function";
+    if (pane.language) {
+      pane.copy.setAttribute("aria-label", `Copy ${pane.display.textContent} translation`);
+      pane.share.setAttribute("aria-label", `Share ${pane.display.textContent} translation`);
+    }
+  }
+}
+
+function savedView() {
+  return { originalOpen: !!original.open, scroll: panes.map(pane => pane.stream.scrollTop) };
+}
+
+function conflictDetected() {
+  if (storageConflict) return;
+  storageConflict = true;
+  showStorageWarning("This conversation changed in another tab. Changes here are not being saved. Copy any unsaved text, then reload.");
+  if (["requesting", "connecting", "active", "finishing"].includes(session.state)) session.stop();
+  primary.disabled = true;
+  target.disabled = true;
+  second.disabled = true;
+  updateControls();
+}
+
+function saveConversation() {
+  if (storageConflict || unreadableStorage) return false;
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) throw new Error("storage_unavailable");
+    if (storage.getItem(STORAGE_KEY) !== lastStoredValue) { conflictDetected(); return false; }
+    const value = encodeConversation({ target: target.value, second: second.value, segments, view: savedView() });
+    if (value !== lastStoredValue) storage.setItem(STORAGE_KEY, value);
+    lastStoredValue = value;
+    clearNeedsRetry = false;
+    showStorageWarning("");
+    return true;
+  } catch {
+    showStorageWarning(clearNeedsRetry ? "Cleared on this page, but the saved conversation could not be removed. Try clearing again." : "Conversation changes aren't being saved in this browser. They may be lost on reload.");
+    return false;
+  }
+}
+
+function saveViewSoon() {
+  clearTimeout(viewSaveTimer);
+  viewSaveTimer = setTimeout(saveConversation, 250);
+}
 
 function showNotice(text) {
   notice.textContent = text;
@@ -99,13 +178,14 @@ function applySourceLanguage(node, segment, text) {
 
 function segmentText(segment, language) {
   if (segment.state === "transcribing") return { text: "Transcribing…", className: "message pending-message" };
-  if (segment.state === "failed") return { text: "Could not transcribe this part.", className: "gap-note" };
+  if (segment.state === "failed") return { text: segment.failureReason === "transcription_interrupted" ? "Transcription was interrupted. Some speech may be missing." : "Could not transcribe this part.", className: "gap-note" };
   const result = segment.outputs.get(language);
   if (!result) return { text: "Waiting for translation…", className: "message pending-message" };
   if (result.state === "pending") return { text: "Translating…", className: "message pending-message" };
   if (result.state === "failed") {
     const label = result.reason === "translation_invalid" ? "Could not verify translation"
-      : result.reason === "translation_timeout" ? "Translation timed out" : "Translation unavailable";
+      : result.reason === "translation_timeout" ? "Translation timed out"
+      : result.reason === "translation_interrupted" ? "Translation interrupted" : "Translation unavailable";
     return { text: `${label}: ${segment.text}`, className: "gap-note untranslated" };
   }
   return { text: result.numberMismatch ? `Check numbers: ${result.text}` : result.text, className: result.numberMismatch ? "message number-warning" : "message", language };
@@ -152,13 +232,14 @@ function renderPane(pane, language, label) {
 
 function visiblePanes() { return second.value ? panes : panes.slice(0, 1); }
 
-function refreshLanguages() {
+function refreshLanguages(backfill = true) {
   if (second.value === target.value) second.value = "";
   for (const option of second.options) option.disabled = !!option.value && option.value === target.value;
   if (panes[0].language !== target.value) renderPane(panes[0], target.value, target.selectedOptions[0].textContent);
   panes[1].section.hidden = !second.value;
   if (second.value && panes[1].language !== second.value) renderPane(panes[1], second.value, second.selectedOptions[0].textContent);
-  if (current && !historyRecord && ["stopped", "error"].includes(session.state)) void translateEarlierSpeech();
+  updateControls();
+  if (backfill && segments.length && !historyRecord && !storageConflict && ["idle", "stopped", "error"].includes(session.state)) void translateEarlierSpeech();
 }
 
 function paintResult(segment, language) {
@@ -176,9 +257,11 @@ function reconcileSourceLanguage(segment) {
 }
 
 function translationFailed(job, reason = "translation_unavailable") {
+  if (!segments.includes(job.segment)) return;
   job.segment.outputs.set(job.language, { state: "failed", reason });
   paintResult(job.segment, job.language);
   reconcileSourceLanguage(job.segment);
+  saveConversation();
 }
 
 async function translate(job) {
@@ -188,23 +271,28 @@ async function translate(job) {
     try {
       result = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages);
     } catch (error) {
+      if (!segments.includes(job.segment)) return;
       if (error?.message !== "translation_invalid") throw error;
       retried = true;
       result = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages, true);
     }
+    if (!segments.includes(job.segment)) return;
     if (result.numberMismatch && !retried) {
       // Keep the first result visible, clearly marked, while the one permitted retry runs.
       job.segment.outputs.set(job.language, { state: "done", ...result });
       paintResult(job.segment, job.language);
+      saveConversation();
       try {
         const revised = await job.record.translator.translate(job.segment.text, job.language, job.segment.languages, true);
         // An inconclusive comparison cannot clear a warning raised by the first result.
         result = revised.numbersMatched ? revised : { ...revised, numberMismatch: true };
       } catch { /* Keep the marked result if the retry fails. */ }
     }
+    if (!segments.includes(job.segment)) return;
     job.segment.outputs.set(job.language, { state: "done", ...result });
     paintResult(job.segment, job.language);
     reconcileSourceLanguage(job.segment);
+    saveConversation();
   } catch (error) {
     translationFailed(job, error?.message);
   }
@@ -218,15 +306,15 @@ function releaseWakeLock() {
 
 function showPaused(record) {
   if (record !== current) return;
-  app.dataset.state = record.error ? "error" : "stopped";
-  statusTitle.textContent = record.error ? "Translation paused" : "Paused";
+  app.dataset.state = record?.error ? "error" : "stopped";
+  statusTitle.textContent = record?.error ? "Translation paused" : "Paused";
   statusDescription.textContent = "Microphone off";
   translationLabel.textContent = "Paused";
-  hint.textContent = "The conversation stays on this page until you reload or close it.";
+  hint.textContent = "The microphone is off.";
   setButton(segments.length ? "Resume translation" : "Start translating", false);
-  primary.disabled = false;
-  target.disabled = false;
-  second.disabled = false;
+  primary.disabled = storageConflict;
+  target.disabled = storageConflict;
+  second.disabled = storageConflict;
   releaseWakeLock();
 }
 
@@ -330,7 +418,7 @@ async function translateEarlierSpeech() {
 }
 
 function onSegment(event) {
-  if (!current || !event?.id) return;
+  if (!current || current.discardEvents || !event?.id) return;
   if (event.type === "start") {
     if (current.slots.has(event.id)) return;
     const segment = { state: "transcribing", text: "", languages: [], outputs: new Map(), sourceNode: document.createElement("p") };
@@ -342,6 +430,8 @@ function onSegment(event) {
     updateNode(segment.sourceNode, "Transcribing…", "source-message pending-message", source);
     if (followSource) source.scrollTop = source.scrollHeight;
     for (const pane of visiblePanes()) appendPaneSegment(pane, segment);
+    updateControls();
+    saveConversation();
     return;
   }
   const segment = current.slots.get(event.id);
@@ -351,12 +441,16 @@ function onSegment(event) {
     segment.sourceNode.remove();
     for (const pane of panes) { pane.nodes.get(segment)?.remove(); pane.nodes.delete(segment); updateJump(pane); }
     segments.splice(segments.indexOf(segment), 1);
+    updateControls();
+    saveConversation();
     return;
   }
   if (event.type === "failed") {
     segment.state = "failed";
     updateNode(segment.sourceNode, "Could not transcribe this part.", "gap-note", source);
     for (const pane of visiblePanes()) paintSegment(pane, segment);
+    updateControls();
+    saveConversation();
     return;
   }
   if (event.type !== "complete") return;
@@ -367,6 +461,8 @@ function onSegment(event) {
   updateNode(segment.sourceNode, segment.text, "source-message", source);
   translationLabel.textContent = "Translating";
   for (const language of current.languages) enqueueTranslation(current, segment, language);
+  updateControls();
+  saveConversation();
   if (current.textLength > MAX_TEXT_PER_SESSION) session.stop("text_limit");
 }
 
@@ -401,9 +497,9 @@ function onState(state, reason, detail = {}) {
   app.dataset.state = state;
   if (state !== "active") app.dataset.microphoneMuted = "false";
   const busy = ["requesting", "connecting", "active", "finishing"].includes(state);
-  target.disabled = busy;
-  second.disabled = busy;
-  primary.disabled = state === "finishing";
+  target.disabled = busy || storageConflict;
+  second.disabled = busy || storageConflict;
+  primary.disabled = state === "finishing" || storageConflict;
   if (state === "requesting") {
     showNotice("");
     setButton("Cancel", true);
@@ -456,7 +552,8 @@ function onState(state, reason, detail = {}) {
       target.disabled = true;
       second.disabled = true;
     }
-    finishTranslations(current, reason === "hidden" || reason === "offline" || reason === "translation_connection");
+    if (current) finishTranslations(current, reason === "hidden" || reason === "offline" || reason === "translation_connection");
+    else showPaused(null);
   }
 }
 
@@ -483,9 +580,125 @@ const session = new TranslationSession({
   },
 });
 
+function restoreConversation() {
+  try {
+    const storage = globalThis.localStorage;
+    if (!storage) throw new Error("storage_unavailable");
+    lastStoredValue = storage.getItem(STORAGE_KEY);
+    if (!lastStoredValue) return null;
+    const restored = decodeConversation(lastStoredValue);
+    if (![...target.options].some(option => option.value === restored.target) ||
+        ![...second.options].some(option => option.value === restored.second) || restored.target === restored.second) throw new Error("invalid_storage");
+    target.value = restored.target;
+    second.value = restored.second;
+    original.open = restored.view.originalOpen === true;
+    if (restored.segments.length) source.replaceChildren();
+    for (const segment of restored.segments) {
+      if (segment.state === "complete") {
+        for (const language of [target.value, second.value].filter(Boolean)) {
+          if (!segment.outputs.has(language)) segment.outputs.set(language, { state: "failed", reason: "translation_interrupted" });
+        }
+      }
+      segment.sourceNode = document.createElement("p");
+      segments.push(segment);
+      source.appendChild(segment.sourceNode);
+      const text = segment.state === "complete" ? segment.text : segmentText(segment, target.value).text;
+      updateNode(segment.sourceNode, text, segment.state === "complete" ? "source-message" : "gap-note", source);
+      if (segment.state === "complete") applySourceLanguage(segment.sourceNode, segment, text);
+    }
+    return restored.view;
+  } catch (error) {
+    if (lastStoredValue) {
+      unreadableStorage = true;
+      showStorageWarning("The saved conversation could not be restored. Clear it to start a new conversation.");
+    } else {
+      showStorageWarning("Browser storage is unavailable. Conversation changes may be lost on reload.");
+    }
+    return null;
+  }
+}
+
+function paneExportText(pane) {
+  return segments.map(segment => {
+    const display = segmentText(segment, pane.language);
+    if (segment.state === "complete" && (!segment.outputs.has(pane.language) || segment.outputs.get(pane.language)?.state === "pending")) {
+      return `[Translation pending: ${segment.text}]`;
+    }
+    return display.text;
+  }).join("\n\n");
+}
+
+function copyPane(pane) {
+  const text = paneExportText(pane);
+  if (!text || pane.copy.disabled) return;
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("clipboard_unavailable");
+    const pending = navigator.clipboard.writeText(text);
+    Promise.resolve(pending).then(() => showExportFeedback(`Copied ${pane.display.textContent} translation.`))
+      .catch(() => showExportFeedback("Couldn't copy. Select text in this translation to copy it manually."));
+  } catch {
+    showExportFeedback("Couldn't copy. Select text in this translation to copy it manually.");
+  }
+}
+
+function sharePane(pane) {
+  const text = paneExportText(pane);
+  if (!text || pane.share.disabled || sharing) return;
+  try {
+    sharing = true;
+    const pending = navigator.share({ text });
+    updateControls();
+    Promise.resolve(pending).catch(error => {
+      if (error?.name !== "AbortError") showExportFeedback("Couldn't open sharing. You can copy the translation instead.");
+    }).finally(() => { sharing = false; updateControls(); });
+  } catch {
+    sharing = false;
+    updateControls();
+    showExportFeedback("Couldn't open sharing. You can copy the translation instead.");
+  }
+}
+
+function clearConversation() {
+  if (storageConflict) return;
+  clearTimeout(viewSaveTimer);
+  if (current) {
+    current.discardEvents = true;
+    current.slots.clear();
+    current.error = false;
+  }
+  const oldHistory = historyRecord;
+  historyRecord = null;
+  if (oldHistory) { oldHistory.controller.abort(); oldHistory.closing = true; }
+  segments.splice(0);
+  spokenColors.clear();
+  additionalColorCount = 0;
+  languageLegend.replaceChildren();
+  spokenLanguages.hidden = true;
+  source.replaceChildren();
+  const empty = document.createElement("p");
+  empty.id = "source-empty";
+  empty.className = "empty-source";
+  empty.textContent = "The original transcript will appear here.";
+  source.appendChild(empty);
+  for (const pane of panes) {
+    if (pane.language) renderPane(pane, pane.language, pane.display.textContent);
+    else { pane.stream.replaceChildren(); pane.nodes.clear(); }
+  }
+  if (oldHistory) cancelTranslations(oldHistory);
+  if (["requesting", "connecting", "active", "finishing"].includes(session.state)) session.stop();
+  if (current) cancelTranslations(current);
+  if (!["requesting", "connecting", "active", "finishing"].includes(session.state)) showPaused(current);
+  unreadableStorage = false;
+  clearNeedsRetry = true;
+  saveConversation();
+  updateControls();
+  settings.open = false;
+  showExportFeedback("Conversation cleared.");
+}
+
 primary.addEventListener("click", () => {
   settings.open = false;
-  if (historyRecord) return;
+  if (historyRecord || storageConflict) return;
   if (["requesting", "connecting", "active", "finishing"].includes(session.state)) {
     session.stop();
     return;
@@ -504,12 +717,25 @@ primary.addEventListener("click", () => {
 document.addEventListener("click", event => {
   if (settings.open && !settings.contains(event.target)) settings.open = false;
 });
-target.addEventListener("change", refreshLanguages);
-second.addEventListener("change", refreshLanguages);
-original.addEventListener("toggle", () => { if (original.open) source.scrollTop = source.scrollHeight; });
+target.addEventListener("change", () => { refreshLanguages(); saveConversation(); });
+second.addEventListener("change", () => { refreshLanguages(); saveConversation(); });
+original.addEventListener("toggle", () => { if (original.open) source.scrollTop = source.scrollHeight; saveViewSoon(); });
+clearButton.addEventListener("click", () => {
+  const busy = !!historyRecord || ["requesting", "connecting", "active", "finishing"].includes(session.state);
+  clearDescription.textContent = busy
+    ? "Stops listening and removes the original transcript and all translations, including unfinished parts, from this browser. This cannot be undone."
+    : "Removes the original transcript and all translations saved in this browser. This cannot be undone.";
+  clearConfirm.textContent = busy ? "Stop and clear" : "Clear conversation";
+  if (typeof clearDialog.showModal === "function") clearDialog.showModal();
+  else if (globalThis.confirm(clearDescription.textContent)) clearConversation();
+});
+clearCancel.addEventListener("click", () => clearDialog.close());
+clearConfirm.addEventListener("click", () => { clearDialog.close(); clearConversation(); });
 for (const pane of panes) {
-  pane.stream.addEventListener("scroll", () => updateJump(pane));
+  pane.stream.addEventListener("scroll", () => { updateJump(pane); saveViewSoon(); });
   pane.jump.addEventListener("click", () => { pane.stream.scrollTop = pane.stream.scrollHeight; updateJump(pane); });
+  pane.copy.addEventListener("click", () => copyPane(pane));
+  pane.share.addEventListener("click", () => sharePane(pane));
 }
 function hidePage() {
   session.stop("hidden");
@@ -521,6 +747,8 @@ function hidePage() {
     cancelTranslations(record);
   }
   releaseWakeLock();
+  clearTimeout(viewSaveTimer);
+  saveConversation();
 }
 document.addEventListener("visibilitychange", () => { if (document.hidden) hidePage(); });
 globalThis.addEventListener("pagehide", hidePage);
@@ -538,7 +766,19 @@ globalThis.addEventListener("offline", () => {
     cancelTranslations(record);
   }
 });
-refreshLanguages();
-target.disabled = false;
-second.disabled = false;
-primary.disabled = false;
+globalThis.addEventListener("storage", event => {
+  if ((event.key === STORAGE_KEY || event.key === null) && event.newValue !== lastStoredValue) conflictDetected();
+});
+const restoredView = restoreConversation();
+refreshLanguages(false);
+if (restoredView?.scroll && Array.isArray(restoredView.scroll)) {
+  for (let i = 0; i < panes.length; i++) {
+    if (Number.isFinite(restoredView.scroll[i])) panes[i].stream.scrollTop = restoredView.scroll[i];
+    updateJump(panes[i]);
+  }
+}
+if (segments.length) showPaused(null);
+target.disabled = storageConflict;
+second.disabled = storageConflict;
+primary.disabled = storageConflict;
+updateControls();

@@ -4,6 +4,7 @@ const files = {
   "/": ["web/index.html", "text/html; charset=utf-8"],
   "/app.css": ["web/app.css", "text/css; charset=utf-8"],
   "/app.js": ["web/app.js", "text/javascript; charset=utf-8"],
+  "/conversation.js": ["web/conversation.js", "text/javascript; charset=utf-8"],
   "/session.js": ["web/session.js", "text/javascript; charset=utf-8"],
   "/translator.js": ["web/translator.js", "text/javascript; charset=utf-8"],
   "/capture-processor.js": ["web/capture-processor.js", "text/javascript; charset=utf-8"],
